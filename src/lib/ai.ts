@@ -1,6 +1,7 @@
 import { generateObject, generateText } from "ai";
 import { z } from "zod";
 import { extractJson } from "@/lib/extract-json";
+import { llmCallSettings } from "@/lib/llm-error";
 import { getModel, isOpenAICompatibleStructuredFallback, isStructuredFallbackProvider } from "@/lib/llm";
 import type { LanguageModel } from "ai";
 
@@ -16,6 +17,7 @@ async function deepSeekGenerateObject<T>(
 ): Promise<T> {
   const { text } = await generateText({
     model,
+    ...llmCallSettings(),
     prompt: `${prompt}\n\n请严格按照以下 JSON 格式输出，不要输出任何其他内容：\n${schemaDescription}`,
   });
   return extractJson(text) as T;
@@ -118,6 +120,7 @@ export function parsePlanSkeleton(text: string): {
 export async function generateStageGuide(prompt: string): Promise<StageGuide> {
   const { text } = await generateText({
     model: getModel(),
+    ...llmCallSettings(),
     maxOutputTokens: 16384,
     prompt: `${prompt}\n\n只输出一个 JSON 对象，不要用 Markdown 代码块。summary_text 里不要出现三个反引号：\n${STAGE_GUIDE_SCHEMA}`,
   });
@@ -251,6 +254,7 @@ ${params.constraints?.length ? `额外要求: ${params.constraints.join("、")}`
   const { object } = await generateObject({
     model,
     schema: planSchema,
+    ...llmCallSettings(),
     prompt,
   });
   return object;
@@ -362,6 +366,7 @@ export async function generatePlanFromBook(params: {
   const { object } = await generateObject({
     model,
     schema: planSchema,
+    ...llmCallSettings(),
     prompt,
   });
   return object;
@@ -540,6 +545,7 @@ export async function generatePlanFromCode(params: {
   const { object } = await generateObject({
     model,
     schema: planSchema,
+    ...llmCallSettings(),
     prompt,
   });
   return object;
@@ -738,6 +744,7 @@ export async function generateResources(params: {
   const { object } = await generateObject({
     model,
     schema: resourceSchema,
+    ...llmCallSettings(),
     prompt,
   });
   return object.resources;
@@ -810,7 +817,7 @@ ${stageInfo}
   });
 
   const model = getModel();
-  const { object } = await generateObject({ model, schema: conceptSchema, prompt });
+  const { object } = await generateObject({ model, schema: conceptSchema, ...llmCallSettings(), prompt });
   return object;
 }
 
@@ -1050,7 +1057,7 @@ export async function generateStageProject(params: {
   });
 
   const model = getModel();
-  const { object } = await generateObject({ model, schema: projectSchema, prompt });
+  const { object } = await generateObject({ model, schema: projectSchema, ...llmCallSettings(), prompt });
   return object;
 }
 

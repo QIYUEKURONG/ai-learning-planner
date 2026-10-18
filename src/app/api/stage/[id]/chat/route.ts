@@ -7,6 +7,7 @@ import {
 } from "@/lib/teach-chat-handler";
 import { readableSourceRoot } from "@/lib/local-source";
 import { streamNdjson } from "@/lib/agent-stream";
+import { formatLlmError } from "@/lib/llm-error";
 
 export async function GET(
   _request: Request,
@@ -79,7 +80,7 @@ export async function POST(
       return NextResponse.json({ error: e.message }, { status: e.status });
     }
     console.error("[stage/chat] POST failed:", e);
-    return NextResponse.json({ error: (e as Error).message || "对话失败" }, { status: 500 });
+    return NextResponse.json({ error: formatLlmError(e) }, { status: 500 });
   }
 }
 

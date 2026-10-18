@@ -288,9 +288,9 @@ export function TutorAvatarBadge({
   const dim = size === "sm" ? "w-8 h-8 text-sm" : "w-10 h-10 text-base";
   return (
     <div
-      className={`${dim} rounded-full flex items-center justify-center shrink-0 bg-gradient-to-br ${avatar.ring} border border-white/10 shadow-inner`}
+      className={`emoji-avatar-btn ${dim} rounded-full shrink-0 bg-gradient-to-br ${avatar.ring} border border-white/10 shadow-inner`}
     >
-      <span>{avatar.emoji}</span>
+      <span className="emoji-avatar-glyph">{avatar.emoji}</span>
     </div>
   );
 }
@@ -333,7 +333,11 @@ function EmojiAvatarPicker({
   }, [open]);
 
   const strip = open && (
-    <div className="flex-1 min-w-0 overflow-x-auto overscroll-x-contain rounded-full border border-border/35 bg-card/90 backdrop-blur-md px-1.5 py-1 shadow-lg [scrollbar-width:thin]">
+    <div
+      className={`absolute top-1/2 z-40 -translate-y-1/2 max-w-[min(220px,42vw)] overflow-x-auto overscroll-x-contain rounded-full border border-border/35 bg-card/95 backdrop-blur-md px-1.5 py-1 shadow-lg [scrollbar-width:thin] ${
+        side === "right" ? "right-[calc(100%+8px)]" : "left-[calc(100%+8px)]"
+      }`}
+    >
       <div className="flex items-center gap-1 w-max">
         {options.map((a) => {
           const active = a.id === avatarId;
@@ -346,13 +350,13 @@ function EmojiAvatarPicker({
                 onSelect(a.id);
                 setOpen(false);
               }}
-              className={`w-8 h-8 rounded-full flex items-center justify-center text-sm shrink-0 transition-all bg-gradient-to-br ${a.ring} border ${
+              className={`emoji-avatar-btn w-8 h-8 rounded-full text-sm shrink-0 transition-all bg-gradient-to-br ${a.ring} border ${
                 active
-                  ? "border-primary/55 ring-2 ring-primary/30 scale-105"
+                  ? "border-primary/55 ring-2 ring-primary/30"
                   : "border-white/10 opacity-75 hover:opacity-100"
               }`}
             >
-              <span aria-hidden>{a.emoji}</span>
+              <span className="emoji-avatar-glyph" aria-hidden>{a.emoji}</span>
             </button>
           );
         })}
@@ -365,19 +369,14 @@ function EmojiAvatarPicker({
       type="button"
       onClick={() => setOpen((v) => !v)}
       title={title}
-      className={`${dim} rounded-full flex items-center justify-center bg-gradient-to-br ${current.ring} border border-white/15 shadow-[0_4px_14px_rgba(0,0,0,0.25)] hover:scale-105 hover:border-primary/40 transition-all cursor-pointer shrink-0`}
+      className={`emoji-avatar-btn ${dim} rounded-full bg-gradient-to-br ${current.ring} border border-white/15 shadow-[0_4px_14px_rgba(0,0,0,0.25)] hover:border-primary/40 transition-colors cursor-pointer`}
     >
-      <span aria-hidden>{current.emoji}</span>
+      <span className="emoji-avatar-glyph" aria-hidden>{current.emoji}</span>
     </button>
   );
 
   return (
-    <div
-      className={`flex items-end gap-1.5 shrink-0 self-end max-w-[min(260px,46vw)] ${
-        side === "right" ? "flex-row-reverse" : ""
-      }`}
-      ref={rootRef}
-    >
+    <div className={`relative shrink-0 ${open ? "z-30" : ""}`} ref={rootRef}>
       {trigger}
       {strip}
     </div>

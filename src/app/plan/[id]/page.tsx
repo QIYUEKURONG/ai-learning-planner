@@ -26,6 +26,7 @@ import { LearningModeSwitcher } from "@/components/learning-mode-switcher";
 import type { LearningMode, OutlineStatus } from "@/lib/learning-types";
 import { defaultLearningMode, DEFAULT_COUNTDOWN_SECONDS } from "@/lib/learning-types";
 import { readNdjsonResponse } from "@/lib/agent-stream";
+import { markdownHasTable } from "@/lib/markdown-tables";
 
 interface Plan {
   id: string;
@@ -103,6 +104,40 @@ interface StageProject {
 }
 
 type RightPanel = "learn" | "outline" | "progress" | "scenarios" | "resources" | "project" | "info" | "notes" | "assessments";
+
+function lastStageStorageKey(planId: string) {
+  return `plan-last-stage:${planId}`;
+}
+
+function readLastStageId(planId: string): string | null {
+  try {
+    return localStorage.getItem(lastStageStorageKey(planId));
+  } catch {
+    return null;
+  }
+}
+
+function writeLastStageId(planId: string, stageId: string) {
+  try {
+    localStorage.setItem(lastStageStorageKey(planId), stageId);
+  } catch {
+    // ignore
+  }
+}
+
+function isOpenStage(stage: Stage | undefined): stage is Stage {
+  return !!stage && stage.status !== "locked";
+}
+
+/** Last click wins. Fall back to the unlocked stage only when there is no valid memory. */
+function pickStageId(stages: Stage[], preferredId: string | null): string | null {
+  const preferred = stages.find((stage) => stage.id === preferredId);
+  if (isOpenStage(preferred)) return preferred.id;
+  const active = stages.find((stage) => stage.status === "active");
+  if (active) return active.id;
+  const firstOpen = stages.find((stage) => stage.status !== "locked");
+  return firstOpen?.id ?? stages[0]?.id ?? null;
+}
 
 interface AssessmentRecord {
   id: string;
@@ -191,11 +226,16 @@ export default function PlanDashboard() {
       setAllPlans(Array.isArray(allPlansData) ? allPlansData : []);
 
       if (data?.plan) {
+        const nextStages: Stage[] = Array.isArray(data.stages) ? data.stages : [];
         setPlan(data.plan);
-        setStages(data.stages);
-        const active = data.stages.find((s: Stage) => s.status === "active");
-        if (active) setSelectedStageId(active.id);
-        else if (data.stages.length > 0) setSelectedStageId(data.stages[0].id);
+        setStages(nextStages);
+        setSelectedStageId((current) => {
+          const currentStillOpen = nextStages.some(
+            (stage) => stage.id === current && stage.status !== "locked"
+          );
+          const preferred = currentStillOpen ? current : readLastStageId(planId);
+          return pickStageId(nextStages, preferred);
+        });
       }
     } catch {
       toast.error("加载失败");
@@ -368,12 +408,17 @@ export default function PlanDashboard() {
         setChatMessages((prev) => prev.slice(0, -1));
         return;
       }
-      if (!res.ok) throw new Error("发送失败");
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "发送失败");
+      }
       const data = await readNdjsonResponse(res, (line) => {
         setChatTraces((prev) => [...prev, line]);
         setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
       });
-      setChatMessages((prev) => [...prev, { role: "assistant", content: String(data.content || "") }]);
+      const content = String(data.content || "").trim();
+      if (!content) throw new Error("模型没有返回可显示的回复");
+      setChatMessages((prev) => [...prev, { role: "assistant", content }]);
       setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
     } catch (e) {
       toast.error((e as Error).message);
@@ -613,6 +658,7 @@ export default function PlanDashboard() {
 
   const visibleMessages = chatMessages.filter(
     (m) => !(m.role === "user" && m.content === "开始学习")
+      && !(m.role === "assistant" && !m.content.trim())
   );
 
   const typeIcons: Record<string, string> = {
@@ -661,6 +707,7 @@ export default function PlanDashboard() {
                 onClick={() => {
                   if (!isLocked) {
                     setSelectedStageId(stage.id);
+                    writeLastStageId(planId, stage.id);
                     setRightPanel("learn");
                   }
                 }}
@@ -1058,16 +1105,19 @@ export default function PlanDashboard() {
 
                     {visibleMessages.map((msg, i) => {
                       const isUser = msg.role === "user";
+                      const wide = !isUser && markdownHasTable(msg.content);
                       return (
                         <div
                           key={i}
-                          className={`flex items-end gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
+                          className={`flex items-start gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
                         >
                           {!isUser && (
-                            <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
+                            <div className="mt-1 w-8 shrink-0">
+                              <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
+                            </div>
                           )}
                           <div
-                            className={`max-w-[72%] rounded-2xl px-4 py-3 text-sm leading-relaxed relative ${
+                            className={`${wide ? "w-full max-w-[calc(100%-2.75rem)]" : "max-w-[72%]"} rounded-2xl px-4 py-3 text-sm leading-relaxed relative ${
                               isUser
                                 ? "teach-bubble-user rounded-br-md"
                                 : `teach-bubble-ai rounded-bl-md text-foreground/95 ${keywordHighlight ? "keyword-highlight-on" : ""}`
@@ -1086,19 +1136,23 @@ export default function PlanDashboard() {
                             )}
                           </div>
                           {isUser && (
-                            <LearnerAvatarPicker
-                              avatarId={learnerAvatarId}
-                              onSelect={selectLearnerAvatar}
-                              size="sm"
-                            />
+                            <div className="mt-1 w-8 shrink-0">
+                              <LearnerAvatarPicker
+                                avatarId={learnerAvatarId}
+                                onSelect={selectLearnerAvatar}
+                                size="sm"
+                              />
+                            </div>
                           )}
                         </div>
                       );
                     })}
 
                     {chatSending && (
-                      <div className="flex justify-start items-end gap-2.5">
-                        <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
+                      <div className="flex justify-start items-start gap-2.5">
+                        <div className="mt-1 w-8 shrink-0">
+                          <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
+                        </div>
                         <div className="teach-bubble-ai rounded-2xl rounded-bl-md px-4 py-3.5 max-w-[72%]">
                           {chatTraces.length > 0 ? (
                             <div className="space-y-1.5">

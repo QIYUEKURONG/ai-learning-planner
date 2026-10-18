@@ -2,10 +2,12 @@
 
 import { memo } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import type { Components } from "react-markdown";
+import { normalizeMarkdownTables } from "@/lib/markdown-tables";
 
 interface MarkdownRendererProps {
   content: string;
@@ -57,13 +59,21 @@ const components: Components = {
   },
 
   table: ({ children }) => (
-    <div className="my-2 overflow-x-auto rounded-lg border border-border/30">
-      <table className="w-full text-sm">{children}</table>
+    <div className="my-3 max-w-full overflow-x-auto rounded-lg border border-border/40">
+      <table className="w-full table-fixed border-collapse text-left text-[13px] leading-6">{children}</table>
     </div>
   ),
-  thead: ({ children }) => <thead className="bg-muted/30">{children}</thead>,
-  th: ({ children }) => <th className="px-3 py-2 text-left font-medium border-b border-border/30">{children}</th>,
-  td: ({ children }) => <td className="px-3 py-2 border-b border-border/20">{children}</td>,
+  thead: ({ children }) => <thead className="bg-muted/40">{children}</thead>,
+  th: ({ children }) => (
+    <th className="border border-border/40 px-3 py-2 align-top font-semibold whitespace-normal [overflow-wrap:anywhere]">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="border border-border/40 px-3 py-2 align-top whitespace-normal [overflow-wrap:anywhere]">
+      {children}
+    </td>
+  ),
 
   a: ({ href, children }) => (
     <a
@@ -106,12 +116,12 @@ function normalizeLatexDelimiters(text: string): string {
 function MarkdownRendererRaw({ content, className }: MarkdownRendererProps) {
   if (!content) return null;
 
-  const normalized = normalizeLatexDelimiters(content);
+  const normalized = normalizeMarkdownTables(normalizeLatexDelimiters(content));
 
   return (
-    <div className={`markdown-body ${className || ""}`}>
+    <div className={`markdown-body whitespace-normal ${className || ""}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkMath]}
+        remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={components}
       >

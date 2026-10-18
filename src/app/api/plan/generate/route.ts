@@ -4,6 +4,7 @@ import { parseLearningMode, parseCareerIdentity } from "@/lib/learning-types";
 import { parseChallengeSettings } from "@/lib/challenge";
 import { createPlan, createStage, createResource, updatePlan, getConfig, createConcept, createRelation, createStageProject } from "@/db/queries";
 import { searchTavily } from "@/lib/datasource";
+import { formatLlmError } from "@/lib/llm-error";
 
 export async function POST(request: Request) {
   try {
@@ -188,7 +189,7 @@ export async function POST(request: Request) {
   } catch (e) {
     console.error("Plan generation failed:", e);
     return NextResponse.json(
-      { error: (e as Error).message },
+      { error: formatLlmError(e) },
       { status: 500 }
     );
   }

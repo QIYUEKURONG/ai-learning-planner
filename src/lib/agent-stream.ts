@@ -1,3 +1,5 @@
+import { formatLlmError } from "@/lib/llm-error";
+
 export async function readNdjsonResponse(
   response: Response,
   onTrace: (text: string) => void,
@@ -57,8 +59,7 @@ export function streamNdjson(
       try {
         await run(send);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "生成失败";
-        send({ type: "error", error: message });
+        send({ type: "error", error: formatLlmError(error) });
       } finally {
         controller.close();
       }

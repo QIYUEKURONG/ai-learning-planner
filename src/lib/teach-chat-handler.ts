@@ -1,7 +1,5 @@
-import { generateText } from "ai";
-import { getModel } from "@/lib/llm";
 import { readableSourceRoot } from "@/lib/local-source";
-import { agentLoopBudget, runLocalAgent } from "@/lib/pi-agent";
+import { agentLoopBudget, completeVisibleReply, runLocalAgent } from "@/lib/pi-agent";
 import {
   getChatHistory,
   addChatMessage,
@@ -132,25 +130,23 @@ export async function handleTeachChatPost(params: {
     } catch (agentError) {
       console.error("Teach chat agent loop failed, falling back:", agentError);
       params.onTrace?.("未走完 agent loop，已改用一次性回复");
-      const model = getModel();
-      const fallback = await generateText({
-        model,
-        system: systemPrompt,
+      text = await completeVisibleReply({
+        systemPrompt,
         messages: chatMessages,
       });
-      text = fallback.text;
     }
   } else {
     if (params.mode === "agent" && !sourceRoot) {
       params.onTrace?.("当前计划没有可读取的本地代码或书籍，已改用一次性回复");
     }
-    const model = getModel();
-    const fallback = await generateText({
-      model,
-      system: systemPrompt,
+    text = await completeVisibleReply({
+      systemPrompt,
       messages: chatMessages,
     });
-    text = fallback.text;
+  }
+
+  if (!text.trim()) {
+    throw new Error("模型没有返回可显示的回复");
   }
 
   addChatMessage(params.stageId, "assistant", text);

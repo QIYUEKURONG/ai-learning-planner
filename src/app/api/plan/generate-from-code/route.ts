@@ -17,6 +17,7 @@ import {
   resolveProjectPath,
   walkDir,
 } from "@/lib/code-project";
+import { formatLlmError } from "@/lib/llm-error";
 
 export const maxDuration = 300;
 
@@ -261,7 +262,7 @@ export async function POST(request: Request) {
   } catch (e) {
     console.error("Code plan generation failed:", e);
     return NextResponse.json(
-      { error: (e as Error).message },
+      { error: formatLlmError(e) },
       { status: 500 }
     );
   }

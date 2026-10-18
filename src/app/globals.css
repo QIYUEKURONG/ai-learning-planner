@@ -264,6 +264,24 @@
     background: linear-gradient(180deg, oklch(1 0 0 / 12%) 0%, transparent 42%);
   }
 
+  .emoji-avatar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    line-height: 1;
+  }
+
+  .emoji-avatar-glyph {
+    display: block;
+    width: 1.15em;
+    height: 1.15em;
+    line-height: 1;
+    text-align: center;
+    /* Emoji sit low in the em box; nudge them to the optical center of the circle. */
+    transform: translateY(-0.06em);
+  }
+
   .teach-input-dock {
     background: linear-gradient(180deg, oklch(0.14 0.02 265 / 92%), oklch(0.12 0.02 265 / 96%));
     border-top: 1px solid oklch(1 0.01 270 / 8%);

@@ -117,6 +117,7 @@ export default function NewPlanPage() {
     plan: { plan_title: string; stages: GeneratedStage[] };
   } | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [agentTraces, setAgentTraces] = useState<string[]>([]);
 
   useEffect(() => {
@@ -160,6 +161,7 @@ export default function NewPlanPage() {
       return;
     }
 
+    setGenerateError(null);
     setStep("generating");
     setGenerating(true);
     setAgentTraces(
@@ -168,12 +170,15 @@ export default function NewPlanPage() {
         : [],
     );
 
+    const timeoutSignal = AbortSignal.timeout(10 * 60 * 1000);
+
     try {
       let res: Response;
 
       if (projectPath.trim()) {
         res = await fetch("/api/plan/generate-from-code", {
           method: "POST",
+          signal: timeoutSignal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             project_path: projectPath.trim(),
@@ -209,11 +214,13 @@ export default function NewPlanPage() {
 
         res = await fetch("/api/plan/generate-from-book", {
           method: "POST",
+          signal: timeoutSignal,
           body: formData,
         });
       } else {
         res = await fetch("/api/plan/generate", {
           method: "POST",
+          signal: timeoutSignal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             goal: goal.trim(),
@@ -253,9 +260,7 @@ export default function NewPlanPage() {
       });
       setStep("preview");
     } catch (e) {
-      toast.error((e as Error).message);
-      setStep("dialogue");
-      setDialogueIndex(DIALOGUE_QUESTIONS.length - 1);
+      setGenerateError(generationFailureMessage(e));
     } finally {
       setGenerating(false);
     }
@@ -1047,6 +1052,13 @@ export default function NewPlanPage() {
               isBook={!!uploadedFile}
               isCode={!!projectPath.trim()}
               traces={agentTraces}
+              error={generateError}
+              onBack={() => {
+                setGenerateError(null);
+                setStep("dialogue");
+                setDialogueIndex(DIALOGUE_QUESTIONS.length - 1);
+              }}
+              onRetry={handleGenerate}
             />
           )}
 
@@ -1159,14 +1171,28 @@ const CODE_GENERATING_STEPS = [
   { icon: "✨", text: "即将完成...", duration: 60000 },
 ];
 
+function generationFailureMessage(error: unknown): string {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") {
+    return "生成超时，已停止。请求没有在限定时间内结束。";
+  }
+  return error instanceof Error && error.message ? error.message : "生成失败";
+}
+
 function GeneratingView({
   isBook = false,
   isCode = false,
   traces = [],
+  error = null,
+  onBack,
+  onRetry,
 }: {
   isBook?: boolean;
   isCode?: boolean;
   traces?: string[];
+  error?: string | null;
+  onBack?: () => void;
+  onRetry?: () => void;
 }) {
   const steps = isCode ? CODE_GENERATING_STEPS : isBook ? BOOK_GENERATING_STEPS : GENERATING_STEPS;
   const [elapsed, setElapsed] = useState(0);
@@ -1175,6 +1201,10 @@ function GeneratingView({
   const traceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (error) return;
+    startRef.current = Date.now();
+    setElapsed(0);
+    setProgress(0);
     const timer = setInterval(() => {
       const now = Date.now();
       const diff = now - startRef.current;
@@ -1183,7 +1213,7 @@ function GeneratingView({
       setProgress(p);
     }, 300);
     return () => clearInterval(timer);
-  }, []);
+  }, [error]);
 
   useEffect(() => {
     if (traceRef.current) traceRef.current.scrollTop = traceRef.current.scrollHeight;
@@ -1196,6 +1226,28 @@ function GeneratingView({
 
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center py-16 space-y-6">
+        <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/20">
+          <span className="text-3xl">⚠️</span>
+        </div>
+        <div className="text-center space-y-3 max-w-md">
+          <h2 className="text-2xl font-bold">生成已停止</h2>
+          <p className="text-sm text-red-300/90 leading-relaxed">{error}</p>
+        </div>
+        <div className="flex gap-3">
+          <Button variant="outline" className="h-11 rounded-xl border-border/50 px-5" onClick={onBack}>
+            返回修改
+          </Button>
+          <Button className="h-11 rounded-xl px-5" onClick={onRetry}>
+            再试一次
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col items-center justify-center py-16 space-y-10">
@@ -1277,7 +1329,7 @@ function GeneratingView({
       )}
 
       <p className="text-xs text-muted-foreground/40 max-w-xs text-center">
-        {isCode ? "分析代码项目可能需要 1-3 分钟，取决于项目大小" : isBook ? "解析书籍内容可能需要 1-2 分钟" : "首次生成可能需要 30-60 秒，取决于 AI 服务响应速度"}
+        {isCode ? "分析代码项目可能需要几分钟。模型报错或超过 3 分钟没有返回时，会停下来并显示原因。" : isBook ? "解析书籍可能需要几分钟。模型报错或超过 3 分钟没有返回时，会停下来并显示原因。" : "模型报错或超过 3 分钟没有返回时，会停下来并显示原因，不会一直等待。"}
       </p>
     </div>
   );

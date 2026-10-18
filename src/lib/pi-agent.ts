@@ -2,10 +2,12 @@ import fs from "fs";
 import path from "path";
 import { Type } from "typebox";
 import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Model, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { streamSimple as streamOpenAI } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as streamAnthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { getConfig } from "@/db/queries";
+import { LLM_CALL_TIMEOUT_MS } from "@/lib/llm-error";
 import { PROVIDER_DEFAULT_BASE_URLS, type LlmConnection } from "@/lib/llm";
 import {
   canSearchFile,
@@ -237,8 +239,8 @@ function createLocalReadTools(root: string, filesRead: string[]): AgentTool[] {
 function toTranscript(
   history: { role: "user" | "assistant"; content: string }[],
   model: Model<string>
-): AgentMessage[] {
-  return history.map((message) => {
+): Array<UserMessage | AssistantMessage> {
+  return history.map((message): UserMessage | AssistantMessage => {
     if (message.role === "user") {
       return { role: "user", content: message.content, timestamp: Date.now() };
     }
@@ -281,6 +283,21 @@ function formatToolEnd(name: string, isError: boolean, result: { details?: Recor
   return `${name} 完成`;
 }
 
+function assistantVisibleText(message: AssistantMessage): string {
+  const text = message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+  if (text) return text;
+  // DeepSeek often puts the actual reply in reasoning_content and leaves content empty.
+  return message.content
+    .filter((block) => block.type === "thinking")
+    .map((block) => block.thinking)
+    .join("\n")
+    .trim();
+}
+
 function lastAssistantText(messages: AgentMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
@@ -288,14 +305,34 @@ function lastAssistantText(messages: AgentMessage[]): string {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       throw new Error(message.errorMessage || "模型调用失败");
     }
-    const text = message.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join("\n")
-      .trim();
+    const text = assistantVisibleText(message);
     if (text) return text;
   }
-  throw new Error("模型没有返回内容");
+  throw new Error("模型没有返回可显示的回复");
+}
+
+/** One completion, no tools. Keeps DeepSeek reasoning text when content is empty. */
+export async function completeVisibleReply(params: {
+  systemPrompt: string;
+  messages: { role: "user" | "assistant"; content: string }[];
+}): Promise<string> {
+  const config = getConfig();
+  const model = createPiModel(config);
+  const stream = await streamFn(model, normalizeContext({
+    systemPrompt: params.systemPrompt,
+    messages: toTranscript(params.messages, model),
+  }), {
+    apiKey: config.llm_api_key,
+    maxRetries: 0,
+    timeoutMs: LLM_CALL_TIMEOUT_MS,
+  });
+  const message = await stream.result();
+  if (message.stopReason === "error" || message.stopReason === "aborted") {
+    throw new Error(message.errorMessage || "模型调用失败");
+  }
+  const text = assistantVisibleText(message);
+  if (!text) throw new Error("模型没有返回可显示的回复");
+  return text;
 }
 
 /** Run Pi's agent loop with read-only tools rooted at a local directory. */

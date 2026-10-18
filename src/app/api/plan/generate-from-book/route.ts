@@ -7,6 +7,7 @@ import { parseLearningMode, parseCareerIdentity } from "@/lib/learning-types";
 import { parseChallengeSettings } from "@/lib/challenge";
 import { createPlan, createStage, updatePlan, getConfig, createConcept, createRelation, createStageProject, getStagesByPlan } from "@/db/queries";
 import { PDFParse } from "pdf-parse";
+import { formatLlmError } from "@/lib/llm-error";
 
 export const maxDuration = 300;
 
@@ -234,7 +235,7 @@ export async function POST(request: Request) {
     if (savedRoot && !planCreated) removeSourceDir(savedRoot);
     console.error("Book plan generation failed:", e);
     return NextResponse.json(
-      { error: (e as Error).message },
+      { error: formatLlmError(e) },
       { status: 500 }
     );
   }
