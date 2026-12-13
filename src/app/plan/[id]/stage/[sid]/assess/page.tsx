@@ -262,7 +262,7 @@ export default function AssessPage() {
       toast.success(
         data.hasNext ? "已跳过检测，下一阶段已解锁" : "已跳过检测，全部阶段已完成"
       );
-      router.push(`/plan/${planId}`);
+      router.push("/knowledge?stage=" + stageId + "&plan=" + planId);
     } catch (e) {
       toast.error((e as Error).message);
       setSkipConfirm(false);
@@ -695,6 +695,7 @@ export default function AssessPage() {
 
               {/* Action Buttons */}
               <div className="flex gap-3 flex-wrap">
+                {result.passed && <Button className="h-12" onClick={() => router.push("/knowledge?stage=" + stageId + "&plan=" + planId)}>沉淀本阶段知识</Button>}
                 <Button
                   variant="outline"
                   className="h-12 rounded-xl border-border/50 px-6"

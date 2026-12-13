@@ -169,6 +169,8 @@ export default function HomePage() {
             >
               开始学习 →
             </Button>
+            <Button className="w-full" variant="outline" onClick={() => router.push("/tools")}>Agent 工具集</Button>
+            <Button className="w-full" variant="outline" onClick={() => router.push("/knowledge")}>个人知识库 · 检索与问答</Button>
             <Button
               variant="ghost"
               className="w-full h-10 text-sm text-muted-foreground"

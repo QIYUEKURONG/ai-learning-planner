@@ -1,5 +1,10 @@
 "use client";
 
+import { SupervisorLog } from "@/components/supervisor-log";
+import type { ToolEvent } from "@/lib/tools/executor";
+import { ToolPanel } from "@/components/tool-panel";
+import { defaultTools } from "@/lib/tool-defaults";
+
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -26,6 +31,7 @@ import { LearningModeSwitcher } from "@/components/learning-mode-switcher";
 import type { LearningMode, OutlineStatus } from "@/lib/learning-types";
 import { defaultLearningMode, DEFAULT_COUNTDOWN_SECONDS } from "@/lib/learning-types";
 import { readNdjsonResponse } from "@/lib/agent-stream";
+import { MaterialSwitch } from "@/components/material-switch";
 import { markdownHasTable } from "@/lib/markdown-tables";
 
 interface Plan {
@@ -42,6 +48,8 @@ interface Plan {
   source_type?: string;
   source_path?: string | null;
   post_stage_review_enabled?: boolean;
+  tool_names?: string[];
+  supervisor_enabled?: boolean;
   answer_time_limit_enabled?: boolean;
   answer_time_limit_seconds?: number;
 }
@@ -86,8 +94,12 @@ interface Resource {
 }
 
 interface ChatMsg {
+  supervisor_log?: ToolEvent[];
+  id?: string;
   role: string;
   content: string;
+  compressed?: boolean;
+  covers_message_ids?: string[];
 }
 
 interface StageProject {
@@ -190,15 +202,35 @@ export default function PlanDashboard() {
   const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatSending, setChatSending] = useState(false);
+  const [chatSupervising, setChatSupervising] = useState(false);
+  const [supervisorLog, setSupervisorLog] = useState<ToolEvent[]>([]);
   const [chatTraces, setChatTraces] = useState<string[]>([]);
-  const [replyMode, setReplyMode] = useState<"agent" | "chat">("agent");
-  const canUseAgent = plan?.source_type === "code" || plan?.source_type === "book";
-
-  useEffect(() => {
-    if (!plan) return;
-    setReplyMode(canUseAgent ? "agent" : "chat");
-  }, [plan?.id, plan?.source_type, canUseAgent]);
+  const local = plan?.source_type === "code" || plan?.source_type === "book";
+  const selectedTools = plan?.tool_names ?? defaultTools(local);
+  const toolDialog = useRef<HTMLDialogElement>(null);
+  const [draft,setDraft] = useState<string[]>([]);
+  const [savingTools,setSavingTools] = useState(false);
+  async function saveTools() {
+    setSavingTools(true);
+    try {
+      const response = await fetch("/api/tools",{method:"PUT",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({plan:planId,names:draft})});
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error);
+      setPlan(previous=>previous ? {...previous,tool_names:result.names}:previous);
+      toolDialog.current?.close();
+      toast.success("工具已保存，下次对话生效");
+    } catch(error) { toast.error(error instanceof Error ? error.message : "保存失败"); }
+    finally { setSavingTools(false); }
+  }
   const [chatLoadedFor, setChatLoadedFor] = useState<string | null>(null);
+  const [compressSelecting, setCompressSelecting] = useState(false);
+  const [compressSelected, setCompressSelected] = useState<string[]>([]);
+  const [compressPreview, setCompressPreview] = useState<string | null>(null);
+  const [compressPreviewIds, setCompressPreviewIds] = useState<string[]>([]);
+  const [compressBusy, setCompressBusy] = useState(false);
+  const [openCoverIds, setOpenCoverIds] = useState<string[]>([]);
+  const [coverCache, setCoverCache] = useState<Record<string, ChatMsg[]>>({});
   const [stageNote, setStageNote] = useState({ ai_summary: "", user_notes: "" });
   const [savingNotes, setSavingNotes] = useState(false);
   const [generatingSummary, setGeneratingSummary] = useState(false);
@@ -328,6 +360,15 @@ export default function PlanDashboard() {
   const outlineConfirmed = outlineStatus === "confirmed";
 
   useEffect(() => {
+    setCompressSelecting(false);
+    setCompressSelected([]);
+    setCompressPreview(null);
+    setCompressPreviewIds([]);
+    setOpenCoverIds([]);
+    setCoverCache({});
+  }, [selectedStageId]);
+
+  useEffect(() => {
     if (
       selectedStageId &&
       rightPanel === "learn" &&
@@ -386,12 +427,20 @@ export default function PlanDashboard() {
     await refreshStageProgress();
   }
 
+  async function reloadChat(stageId: string) {
+    const res = await fetch(`/api/stage/${stageId}/chat`);
+    const data = await res.json().catch(() => null);
+    if (Array.isArray(data)) setChatMessages(data);
+  }
+
   async function sendChatMessage(text: string, stageId?: string) {
     const sid = stageId || selectedStageId;
     if (!sid) return;
-    const mode = replyMode === "agent" && canUseAgent ? "agent" : "chat";
+    const mode = "agent";
     setChatSending(true);
-    setChatTraces(mode === "agent" ? ["正在连接 Pi agent loop…"] : []);
+    setChatSupervising(false);
+    setSupervisorLog([]);
+    setChatTraces(["正在连接 Pi agent loop…"]);
     setChatMessages((prev) => [...prev, { role: "user", content: text }]);
     setChatInput("");
     try {
@@ -412,18 +461,41 @@ export default function PlanDashboard() {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "发送失败");
       }
+      let tutorShown = false;
       const data = await readNdjsonResponse(res, (line) => {
         setChatTraces((prev) => [...prev, line]);
         setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+      }, (event) => {
+        if (event.type === "supervisor-tool" && event.entry) {
+          setChatSupervising(true);
+          setSupervisorLog(previous => [...previous, event.entry as ToolEvent]);
+        }
+        if (event.type === "tutor" && typeof event.content === "string" && !tutorShown) {
+          tutorShown = true;
+          setChatSupervising(!!plan?.supervisor_enabled);
+          setChatMessages((prev) => [...prev, { role: "assistant", content: event.content as string }]);
+        }
       });
       const content = String(data.content || "").trim();
       if (!content) throw new Error("模型没有返回可显示的回复");
-      setChatMessages((prev) => [...prev, { role: "assistant", content }]);
+      const supervisor = typeof data.supervisor === "string" ? data.supervisor.trim() : "";
+      if (data.compressed) {
+        await reloadChat(sid);
+        toast.success("较早的对话已自动压成一条摘要");
+      } else {
+        setChatMessages((prev) => {
+          const next = tutorShown ? [...prev] : [...prev, { role: "assistant", content }];
+          if (supervisor) next.push({ role: "supervisor", content: supervisor, supervisor_log: data.supervisorLog as ToolEvent[] });
+          return next;
+        });
+      }
       setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
     } catch (e) {
       toast.error((e as Error).message);
+      await reloadChat(sid);
     } finally {
       setChatSending(false);
+      setChatSupervising(false);
       setTimeout(() => inputRef.current?.focus(), 100);
     }
   }
@@ -462,6 +534,29 @@ export default function PlanDashboard() {
       const data = await res.json();
       if (data.plan) setPlan((p) => (p ? { ...p, ...data.plan } : p));
       toast.success(enabled ? "已开启阶段后复习" : "已关闭阶段后复习");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  }
+
+  async function handleToggleSupervisor(enabled: boolean) {
+    if (!plan) return;
+    try {
+      const res = await fetch("/api/plan", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: plan.id,
+          supervisor_enabled: enabled,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || "更新失败");
+      }
+      const data = await res.json();
+      if (data.plan) setPlan((p) => (p ? { ...p, ...data.plan } : p));
+      toast.success(enabled ? "已开启监督官" : "已关闭监督官");
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -529,6 +624,7 @@ export default function PlanDashboard() {
       }
       const data = await res.json();
       toast.success(data.hasNext ? "已跳过检测，下一阶段已解锁" : "已跳过检测，全部阶段已完成");
+      router.push("/knowledge?stage=" + selectedStageId + "&plan=" + planId);
       await loadData();
       await refreshStageProgress();
     } catch (e) {
@@ -660,6 +756,104 @@ export default function PlanDashboard() {
     (m) => !(m.role === "user" && m.content === "开始学习")
       && !(m.role === "assistant" && !m.content.trim())
   );
+  const selectedCompressIds = new Set(compressSelected);
+  const selectedCompressIndexes = visibleMessages.flatMap((message, index) =>
+    message.id && selectedCompressIds.has(message.id) ? [index] : []
+  );
+  const compressSelectionContiguous = selectedCompressIndexes.length >= 2
+    && selectedCompressIndexes[selectedCompressIndexes.length - 1] - selectedCompressIndexes[0] + 1 === selectedCompressIndexes.length;
+
+  function exitCompressSelection() {
+    setCompressSelecting(false);
+    setCompressSelected([]);
+    setCompressPreview(null);
+    setCompressPreviewIds([]);
+  }
+
+  function selectAllForCompress() {
+    const ids = visibleMessages
+      .map((message) => message.id)
+      .filter((id): id is string => !!id);
+    if (ids.length < 2) return;
+    if (ids.length > 200) {
+      toast.error("一次最多压缩 200 条，已选中最早的 200 条");
+      setCompressSelected(ids.slice(0, 200));
+      return;
+    }
+    setCompressSelected(ids);
+  }
+
+  async function previewCompression() {
+    if (!selectedStageId || !compressSelectionContiguous) return;
+    const ids = visibleMessages
+      .map((message) => message.id)
+      .filter((id): id is string => !!id && selectedCompressIds.has(id));
+    setCompressBusy(true);
+    try {
+      const res = await fetch(`/api/stage/${selectedStageId}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "preview-compress", message_ids: ids }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "预览失败");
+      setCompressPreview(String(data.summary || ""));
+      setCompressPreviewIds(Array.isArray(data.message_ids) ? data.message_ids : ids);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setCompressBusy(false);
+    }
+  }
+
+  async function confirmCompression() {
+    if (!selectedStageId || !compressPreview?.trim() || compressPreviewIds.length < 2) return;
+    setCompressBusy(true);
+    try {
+      const res = await fetch(`/api/stage/${selectedStageId}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "confirm-compress",
+          message_ids: compressPreviewIds,
+          summary: compressPreview.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "压缩失败");
+      await reloadChat(selectedStageId);
+      exitCompressSelection();
+      toast.success("这段对话已压缩");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setCompressBusy(false);
+    }
+  }
+
+  async function toggleCover(message: ChatMsg) {
+    if (!message.id || !selectedStageId) return;
+    if (openCoverIds.includes(message.id)) {
+      setOpenCoverIds((prev) => prev.filter((id) => id !== message.id));
+      return;
+    }
+    if (!coverCache[message.id]) {
+      const ids = message.covers_message_ids || [];
+      if (ids.length === 0) return;
+      try {
+        const res = await fetch(`/api/stage/${selectedStageId}/chat?ids=${encodeURIComponent(ids.join(","))}`);
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !Array.isArray(data)) {
+          throw new Error(data?.error || "原文加载失败");
+        }
+        setCoverCache((prev) => ({ ...prev, [message.id!]: data }));
+      } catch (e) {
+        toast.error((e as Error).message);
+        return;
+      }
+    }
+    setOpenCoverIds((prev) => [...prev, message.id!]);
+  }
 
   const typeIcons: Record<string, string> = {
     article: "📄", video: "🎬", doc: "📚", book: "📖", repo: "💻", paper: "📝",
@@ -804,6 +998,14 @@ export default function PlanDashboard() {
           </button>
           <button
             className="w-full text-left px-3 py-2 rounded-lg text-xs text-white/50 hover:text-white/80 hover:bg-white/5 transition-all"
+            onClick={() => router.push("/knowledge?plan=" + encodeURIComponent(planId))}
+          >
+            📚 个人知识库 · 检索
+          </button>
+          <button className="w-full text-left px-3 py-2 rounded-lg text-xs text-white/60 hover:bg-white/5"
+            onClick={()=>router.push("/tools")}>🧰 Agent 工具集</button>
+          <button
+            className="w-full text-left px-3 py-2 rounded-lg text-xs text-white/50 hover:text-white/80 hover:bg-white/5 transition-all"
             onClick={() => router.push(`/plan/${planId}/graph`)}
           >
             🧠 知识图谱
@@ -887,6 +1089,14 @@ export default function PlanDashboard() {
                     </div>
                   </div>
                   <h2 className="text-xl font-bold">{selectedStage.title}</h2>
+                  <div className="flex items-center gap-3 flex-wrap mt-2 text-xs">
+                    <Button size="sm" variant="outline" onClick={() => router.push("/knowledge?plan=" + plan.id +
+                      (selectedStage.status === "completed" ? "&stage=" + selectedStage.id : ""))}>
+                      {selectedStage.status === "completed" ? "沉淀知识" : "个人知识库"}
+                    </Button>
+                    {["code", "book"].includes(plan.source_type || "") &&
+                      <MaterialSwitch key={plan.id} plan={plan.id} book={plan.source_type === "book"} />}
+                  </div>
                   <div className="mt-2">
                     <LearningModeSwitcher
                       planId={plan.id}
@@ -902,6 +1112,15 @@ export default function PlanDashboard() {
                         onClick={() => handleTogglePostStageReview(plan.post_stage_review_enabled === false)}
                       >
                         {plan.post_stage_review_enabled !== false ? "阶段复习：开" : "阶段复习：关"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={plan.supervisor_enabled ? "default" : "outline"}
+                        size="sm"
+                        className="rounded-lg text-xs h-8"
+                        onClick={() => handleToggleSupervisor(!plan.supervisor_enabled)}
+                      >
+                        {plan.supervisor_enabled ? "监督官：开" : "监督官：关"}
                       </Button>
                       <Button
                         type="button"
@@ -1051,10 +1270,29 @@ export default function PlanDashboard() {
                           variant="ghost"
                           size="sm"
                           className="rounded-lg text-xs shrink-0 h-8 text-muted-foreground"
+                          disabled={chatSending || compressBusy || !selectedStageId || visibleMessages.length < 2}
+                          onClick={() => {
+                            if (compressSelecting) {
+                              exitCompressSelection();
+                              return;
+                            }
+                            setCompressSelecting(true);
+                            setCompressSelected([]);
+                          }}
+                        >
+                          {compressSelecting ? "取消选择" : "选择并压缩"}
+                        </Button>
+                      )}
+                      {outlineConfirmed && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="rounded-lg text-xs shrink-0 h-8 text-muted-foreground"
                           disabled={chatSending || !selectedStageId}
                           onClick={async () => {
                             if (!selectedStageId) return;
                             if (!confirm("清空本阶段教学对话，并按当前模式/职级重新开聊？")) return;
+                            exitCompressSelection();
                             try {
                               const res = await fetch(`/api/stage/${selectedStageId}/chat`, { method: "DELETE" });
                               if (!res.ok) throw new Error("清空失败");
@@ -1088,6 +1326,42 @@ export default function PlanDashboard() {
                         </p>
                       </div>
                     )}
+                    {compressSelecting && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 rounded-xl border border-border/40 bg-background/50 px-3 py-2">
+                        <span className="text-xs text-muted-foreground mr-auto">
+                          已选 {selectedCompressIndexes.length} 条
+                          {selectedCompressIndexes.length >= 2 && !compressSelectionContiguous
+                            ? "，请改成一段连续的消息"
+                            : "。预览后确认才会写入"}
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 rounded-lg text-xs"
+                          disabled={visibleMessages.length < 2 || compressBusy || chatSending}
+                          onClick={selectAllForCompress}
+                        >
+                          全部
+                        </Button>
+                        <Button
+                          size="sm"
+                          className="h-7 rounded-lg text-xs"
+                          disabled={!compressSelectionContiguous || compressBusy || chatSending}
+                          onClick={previewCompression}
+                        >
+                          {compressBusy && compressPreview === null ? "正在生成…" : "预览"}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 rounded-lg text-xs"
+                          disabled={compressBusy}
+                          onClick={exitCompressSelection}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="relative z-10 flex-1 overflow-y-auto px-6 py-3 space-y-5">
@@ -1105,25 +1379,95 @@ export default function PlanDashboard() {
 
                     {visibleMessages.map((msg, i) => {
                       const isUser = msg.role === "user";
+                      const isSupervisor = msg.role === "supervisor";
+                      const isSummary = !isSupervisor && (msg.compressed === true || msg.role === "system");
                       const wide = !isUser && markdownHasTable(msg.content);
+                      const selected = !!msg.id && selectedCompressIds.has(msg.id);
+                      const originals = msg.id ? coverCache[msg.id] : undefined;
+                      const coverOpen = !!msg.id && openCoverIds.includes(msg.id);
                       return (
                         <div
-                          key={i}
+                          key={msg.id || i}
                           className={`flex items-start gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
                         >
-                          {!isUser && (
+                          {compressSelecting && (
+                            <button
+                              type="button"
+                              disabled={!msg.id}
+                              aria-pressed={selected}
+                              onClick={() => {
+                                if (!msg.id) return;
+                                setCompressSelected((prev) =>
+                                  prev.includes(msg.id!)
+                                    ? prev.filter((id) => id !== msg.id)
+                                    : [...prev, msg.id!]
+                                );
+                              }}
+                              className={`mt-2 h-5 w-5 shrink-0 rounded border text-[11px] leading-none ${
+                                selected
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border/60 bg-background/60 text-transparent"
+                              }`}
+                            >
+                              ✓
+                            </button>
+                          )}
+                          {!isUser && !isSupervisor && (
                             <div className="mt-1 w-8 shrink-0">
                               <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
                             </div>
                           )}
+                          {isSupervisor && (
+                            <div
+                              className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/15 text-[11px] font-semibold text-amber-700 dark:text-amber-200"
+                              title="监督官"
+                            >
+                              监
+                            </div>
+                          )}
                           <div
                             className={`${wide ? "w-full max-w-[calc(100%-2.75rem)]" : "max-w-[72%]"} rounded-2xl px-4 py-3 text-sm leading-relaxed relative ${
-                              isUser
+                              isSupervisor
+                                ? "border border-amber-500/40 bg-amber-500/10 rounded-bl-md"
+                                : isSummary
+                                ? "border border-primary/30 bg-background/55 rounded-bl-md"
+                                : isUser
                                 ? "teach-bubble-user rounded-br-md"
                                 : `teach-bubble-ai rounded-bl-md text-foreground/95 ${keywordHighlight ? "keyword-highlight-on" : ""}`
                             }`}
                           >
-                            {isUser ? (
+                            {isSupervisor ? (
+                              <div className="relative z-[1] space-y-1.5">
+                                <p className="text-[11px] font-medium text-amber-700 dark:text-amber-200">监督官</p>
+                                <MarkdownRenderer content={msg.content} />
+                                <SupervisorLog entries={msg.supervisor_log} />
+                              </div>
+                            ) : isSummary ? (
+                              <div className="relative z-[1] space-y-2">
+                                <p className="text-[11px] font-medium text-primary">对话摘要</p>
+                                <MarkdownRenderer content={msg.content} />
+                                <button
+                                  type="button"
+                                  className="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                                  onClick={() => toggleCover(msg)}
+                                >
+                                  {coverOpen ? "收起原文" : "展开原文"}
+                                </button>
+                                {coverOpen && originals && (
+                                  <div className="space-y-2 border-t border-border/40 pt-2">
+                                    {originals.map((item) => (
+                                      <div key={item.id} className="text-xs leading-relaxed text-foreground/80">
+                                        <p className="mb-0.5 text-[10px] text-muted-foreground">
+                                          {item.role === "user" ? "学员" : item.role === "supervisor" ? "监督官" : item.compressed ? "摘要" : "导师"}
+                                        </p>
+                                        <p className="whitespace-pre-wrap">{item.content}</p>
+                                        {item.role === "supervisor" && <SupervisorLog entries={item.supervisor_log} />}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ) : isUser ? (
                               <div className="relative z-[1] space-y-2">
                                 {msg.content.split("\n").map((line, j) => (
                                   <p key={j}>{line || "\u00A0"}</p>
@@ -1154,9 +1498,14 @@ export default function PlanDashboard() {
                           <TutorAvatarPicker avatarId={avatarId} onSelect={selectAvatar} size="sm" />
                         </div>
                         <div className="teach-bubble-ai rounded-2xl rounded-bl-md px-4 py-3.5 max-w-[72%]">
-                          {chatTraces.length > 0 ? (
+                          {chatSupervising ? (
+                            <div className="w-[min(26rem,48vw)] max-w-full">
+                              <p className="text-xs text-muted-foreground">{chatTraces.at(-1) || "监督官正在检查"}</p>
+                              <SupervisorLog entries={supervisorLog} running />
+                            </div>
+                          ) : chatTraces.length > 0 ? (
                             <div className="space-y-1.5">
-                              <p className="text-xs font-medium text-primary">Pi agent loop</p>
+                              <p className="text-xs font-medium text-primary">正在生成回复</p>
                               <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[11px] text-muted-foreground">
                                 {chatTraces.map((line, i) => (
                                   <p key={`${i}-${line}`} className={i === chatTraces.length - 1 ? "text-foreground" : ""}>
@@ -1166,10 +1515,15 @@ export default function PlanDashboard() {
                               </div>
                             </div>
                           ) : (
-                            <div className="flex gap-1.5">
-                              {[0, 1, 2].map((i) => (
-                                <div key={i} className="w-2 h-2 rounded-full bg-primary/50 animate-bounce" style={{ animationDelay: `${i * 0.15}s` }} />
-                              ))}
+                            <div className="space-y-2">
+                              <div className="flex gap-1.5">
+                                {[0, 1, 2].map((i) => (
+                                  <div key={i} className="w-2 h-2 rounded-full bg-primary/50 animate-bounce" style={{ animationDelay: `${i * 0.15}s` }} />
+                                ))}
+                              </div>
+                              {plan.supervisor_enabled && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-200">导师回复后，监督官会检查这一次</p>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1180,35 +1534,18 @@ export default function PlanDashboard() {
 
                   <div className="relative z-10 shrink-0 teach-input-dock px-6 py-4">
                     <div className="max-w-3xl mx-auto mb-2.5 flex items-center gap-2">
-                      {([
-                        { id: "agent" as const, label: "Agent" },
-                        { id: "chat" as const, label: "Chat" },
-                      ]).map((item) => {
-                        const disabled = chatSending || (item.id === "agent" && !canUseAgent);
-                        const active = replyMode === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => setReplyMode(item.id)}
-                            className={`h-7 px-3 rounded-full text-xs font-medium border transition-colors ${
-                              active
-                                ? "bg-primary text-primary-foreground border-primary"
-                                : "bg-background/40 text-muted-foreground border-border/50 hover:text-foreground"
-                            } disabled:opacity-40`}
-                          >
-                            {item.label}
-                          </button>
-                        );
-                      })}
-                      <span className="text-[11px] text-muted-foreground/80">
-                        {replyMode === "agent" && canUseAgent
-                          ? "按设置里的「教学对话 Agent」次数读取本地文件"
-                          : replyMode === "agent"
-                            ? "这个计划没有本地代码或书籍，只能用 Chat"
-                            : "只调用一次模型，不读取本地文件"}
-                      </span>
+                      <button type="button" className="rounded-full bg-primary/15 text-primary px-4 py-1.5 text-xs font-medium" onClick={()=>{
+                        setDraft(selectedTools);
+                        toolDialog.current?.showModal();
+                      }}>Agent · {selectedTools.length} 个工具 ⚙</button>
+                      <span className="text-muted-foreground text-xs">按需调用本计划工具</span>
+                      <dialog ref={toolDialog} className="m-auto rounded-2xl bg-background text-foreground w-[min(94vw,760px)] max-h-[85vh] overflow-auto border backdrop:bg-black/60">
+                        <div className="p-6"><ToolPanel local={local} names={draft} change={setDraft}/></div>
+                        <footer className="sticky bottom-0 flex justify-end gap-3 border-t bg-background p-4">
+                          <Button variant="outline" onClick={()=>toolDialog.current?.close()}>取消</Button>
+                          <Button disabled={savingTools} onClick={saveTools}>保存到本计划</Button>
+                        </footer>
+                      </dialog>
                     </div>
                     <div className="flex gap-2.5 max-w-3xl mx-auto items-end">
                       <Textarea
@@ -1217,24 +1554,71 @@ export default function PlanDashboard() {
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey && chatInput.trim() && !chatSending) {
+                          if (e.key === "Enter" && !e.shiftKey && chatInput.trim() && !chatSending && !compressSelecting) {
                             e.preventDefault();
                             sendChatMessage(chatInput.trim());
                           }
                         }}
-                        disabled={chatSending}
+                        disabled={chatSending || compressSelecting}
                         rows={1}
                         className="flex-1 rounded-xl min-h-11 max-h-40 resize-y bg-background/45 border-border/40 focus-visible:border-primary/40 shadow-sm"
                       />
                       <Button
                         onClick={() => chatInput.trim() && sendChatMessage(chatInput.trim())}
-                        disabled={!chatInput.trim() || chatSending}
+                        disabled={!chatInput.trim() || chatSending || compressSelecting}
                         className="rounded-xl px-5 h-11 shrink-0"
                       >
                         发送
                       </Button>
                     </div>
                   </div>
+                  {compressPreview !== null && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm">
+                      <div
+                        role="dialog"
+                        aria-labelledby="compress-preview-title"
+                        className="flex min-h-[min(68vh,520px)] max-h-[min(84vh,760px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-background text-foreground shadow-2xl"
+                      >
+                        <div className="shrink-0 border-b border-border/50 px-6 pt-5 pb-4">
+                          <p className="text-[11px] font-medium tracking-wide text-primary">对话摘要</p>
+                          <h3 id="compress-preview-title" className="mt-1 text-lg font-semibold tracking-tight">压缩预览</h3>
+                          <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                            这 {compressPreviewIds.length} 条消息会收成下面的摘要。原文留在本地，之后可以展开。可以直接改字。
+                          </p>
+                        </div>
+                        <div className="flex min-h-0 flex-1 flex-col px-6 py-4">
+                          <textarea
+                            value={compressPreview}
+                            onChange={(e) => setCompressPreview(e.target.value)}
+                            className="min-h-0 w-full flex-1 resize-none overflow-y-auto rounded-xl border border-border/50 bg-muted/40 px-4 py-3.5 text-[15px] leading-7 text-foreground outline-none focus-visible:border-primary/50"
+                          />
+                        </div>
+                        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/50 px-6 py-4">
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {compressPreview.trim().length} 字
+                          </span>
+                          <div className="flex gap-2">
+                            <Button
+                              variant="outline"
+                              disabled={compressBusy}
+                              onClick={() => {
+                                setCompressPreview(null);
+                                setCompressPreviewIds([]);
+                              }}
+                            >
+                              取消
+                            </Button>
+                            <Button
+                              disabled={compressBusy || !compressPreview.trim()}
+                              onClick={confirmCompression}
+                            >
+                              {compressBusy ? "正在写入…" : "确认压缩"}
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 )
               )}

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getActivePlan, getAllPlans, getPlan, getStagesByPlan, syncStageUnlockState, updatePlan, deletePlan } from "@/db/queries";
+import { getActivePlan, getAllPlans, getPlan, getStagesByPlan, syncStageUnlockState, updatePlan, deletePlan, parseSupervisorEnabled } from "@/db/queries";
 import { isManagedBookDir, removeSourceDir } from "@/lib/local-source";
 import {
   defaultLearningMode,
@@ -47,6 +47,7 @@ export async function PATCH(request: Request) {
       post_stage_review_enabled?: unknown;
       answer_time_limit_enabled?: unknown;
       answer_time_limit_seconds?: unknown;
+      supervisor_enabled?: unknown;
     };
     try {
       body = await request.json();
@@ -69,6 +70,7 @@ export async function PATCH(request: Request) {
       post_stage_review_enabled?: boolean;
       answer_time_limit_enabled?: boolean;
       answer_time_limit_seconds?: number;
+      supervisor_enabled?: boolean;
     } = {};
 
     if (body.learning_mode !== undefined) {
@@ -79,6 +81,9 @@ export async function PATCH(request: Request) {
     }
     if (body.career_identity !== undefined) {
       updates.career_identity = parseCareerIdentity(body.career_identity);
+    }
+    if (body.supervisor_enabled !== undefined) {
+      updates.supervisor_enabled = parseSupervisorEnabled(body.supervisor_enabled);
     }
     if (
       body.post_stage_review_enabled !== undefined

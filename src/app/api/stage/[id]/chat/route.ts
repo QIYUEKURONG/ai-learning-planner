@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server";
-import { getStage, getPlan, getChatHistory } from "@/db/queries";
+import {
+  getStage,
+  getPlan,
+  getChatHistory,
+  expandCoveredMessages,
+  isOutlineConfirmed,
+  stageRequiresOutlineConfirmation,
+} from "@/db/queries";
+import {
+  ChatCompressError,
+  confirmChatCompression,
+  previewChatCompression,
+} from "@/lib/chat-compress";
 import {
   handleTeachChatPost,
   TeachChatValidationError,
   validateTeachChatRequest,
 } from "@/lib/teach-chat-handler";
-import { readableSourceRoot } from "@/lib/local-source";
 import { streamNdjson } from "@/lib/agent-stream";
 import { formatLlmError } from "@/lib/llm-error";
 
@@ -15,6 +26,11 @@ export async function GET(
 ) {
   try {
     const { id } = await params;
+    const idsParam = new URL(_request.url).searchParams.get("ids");
+    if (idsParam) {
+      const ids = idsParam.split(",").slice(0, 200);
+      return NextResponse.json(expandCoveredMessages(id, ids));
+    }
     const history = getChatHistory(id);
     return NextResponse.json(history);
   } catch (e) {
@@ -36,43 +52,61 @@ export async function POST(
     }
 
     const plan = getPlan(stage.plan_id);
-    let body: { message?: string; mode?: string };
+    let body: {
+      message?: string;
+      action?: string;
+      message_ids?: string[];
+      summary?: string;
+    };
     try {
       body = await request.json();
     } catch {
       return NextResponse.json({ error: "请求格式无效" }, { status: 400 });
     }
 
-    const message = body.message || "";
-    const mode = body.mode === "agent" ? "agent" : "chat";
-    validateTeachChatRequest({ stage, message });
-    if (mode !== "agent" || !readableSourceRoot(plan)) {
-      const result = await handleTeachChatPost({
-        stageId: id,
-        stage,
-        plan,
-        message,
-        mode,
-      });
-      return NextResponse.json({
-        role: result.role,
-        content: result.content,
-      });
+    if (body.action === "preview-compress" || body.action === "confirm-compress") {
+      if (stage.status === "locked") {
+        return NextResponse.json({ error: "该阶段尚未解锁" }, { status: 403 });
+      }
+      if (stageRequiresOutlineConfirmation(stage) && !isOutlineConfirmed(stage)) {
+        return NextResponse.json({ error: "请先确认本阶段学习大纲后再压缩对话" }, { status: 403 });
+      }
+      try {
+        if (body.action === "preview-compress") {
+          const preview = await previewChatCompression(id, body.message_ids || []);
+          return NextResponse.json(preview);
+        }
+        const saved = confirmChatCompression(id, body.message_ids || [], body.summary || "");
+        return NextResponse.json(saved);
+      } catch (compressError) {
+        if (compressError instanceof ChatCompressError) {
+          return NextResponse.json({ error: compressError.message }, { status: compressError.status });
+        }
+        console.error("[stage/chat] compress failed:", compressError);
+        return NextResponse.json({ error: formatLlmError(compressError) }, { status: 500 });
+      }
     }
 
+    const message = body.message || "";
+    validateTeachChatRequest({ stage, message });
     return streamNdjson(async (send) => {
       const result = await handleTeachChatPost({
         stageId: id,
         stage,
         plan,
         message,
-        mode: "agent",
+        signal: request.signal,
+        onSupervisorTool: entry => send({ type: "supervisor-tool", entry }),
+        onTutorReply: (content) => send({ type: "tutor", content }),
         onTrace: (text) => send({ type: "trace", text }),
       });
       send({
         type: "done",
         role: result.role,
         content: result.content,
+        compressed: result.compressed === true,
+        supervisor: result.supervisor,
+        supervisorLog: result.supervisorLog,
       });
     });
   } catch (e) {

@@ -1,8 +1,11 @@
+import type { ToolEvent } from "@/lib/tools/executor";
+import { DEFAULT_SUPERVISOR_OBSERVERS, parseSupervisorObservers, type SupervisorObserver } from "@/lib/supervisor-settings";
 import type { StageOutline } from "@/lib/learning-types";
 import { POST_STAGE_REVIEW_PASS_SCORE } from "@/lib/learning-types";
 
 import { getDb } from "./schema";
 import { v4 as uuidv4 } from "uuid";
+import { parsePiProfiles, type PiModelProfile } from "@/lib/pi-settings";
 
 export interface SystemConfig {
   llm_provider: string;
@@ -26,12 +29,21 @@ export interface SystemConfig {
   validator_llm_api_key: string;
   validator_llm_base_url: string;
   validator_llm_model: string;
+  supervisor_llm_provider: string;
+  supervisor_llm_api_key: string;
+  supervisor_llm_base_url: string;
+  supervisor_llm_model: string;
+  supervisor_observers: SupervisorObserver[];
   default_post_stage_review_enabled: boolean;
   default_answer_time_limit_enabled: boolean;
   default_answer_time_limit_seconds: number;
   pi_code_max_tool_calls: number;
   pi_book_max_tool_calls: number;
   pi_chat_max_tool_calls: number;
+  chat_compress_auto_enabled: boolean;
+  chat_compress_after_rounds: number;
+  pi_compaction_enabled: boolean;
+  pi_model_profiles: PiModelProfile[];
 }
 
 export type LearningMode = "business" | "technical" | "business_through_tech";
@@ -63,6 +75,7 @@ export interface LearningPlan {
   source_path: string;
   source_file_tree: string;
   source_files: string[];
+  tool_names?: string[];
   learning_mode: LearningMode;
   career_identity: CareerIdentity;
   architecture_snapshot: string;
@@ -70,6 +83,7 @@ export interface LearningPlan {
   post_stage_review_enabled: boolean;
   answer_time_limit_enabled: boolean;
   answer_time_limit_seconds: number;
+  supervisor_enabled: boolean;
 }
 
 export interface Stage {
@@ -171,6 +185,12 @@ function clampToolCalls(value: unknown, fallback: number): number {
   return Math.min(80, Math.max(1, Math.round(n)));
 }
 
+export function clampCompressRounds(value: unknown, fallback = 12): number {
+  const n = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(40, Math.max(5, Math.round(n)));
+}
+
 function parseJsonField(value: unknown, fallback: unknown[] = []): unknown[] {
   if (!value || value === "") return fallback;
   try {
@@ -188,6 +208,7 @@ const PLAN_UPDATE_WHITELIST = new Set([
   "source_type", "source_path", "source_file_tree", "source_files",
   "learning_mode", "career_identity", "architecture_snapshot", "architecture_generated_at",
   "post_stage_review_enabled", "answer_time_limit_enabled", "answer_time_limit_seconds",
+  "supervisor_enabled",
 ]);
 
 const STAGE_UPDATE_WHITELIST = new Set([
@@ -223,12 +244,21 @@ export function getConfig(): SystemConfig {
     validator_llm_api_key: (row.validator_llm_api_key as string) || "",
     validator_llm_base_url: (row.validator_llm_base_url as string) || "",
     validator_llm_model: (row.validator_llm_model as string) || "",
+    supervisor_llm_provider: (row.supervisor_llm_provider as string) || "",
+    supervisor_llm_api_key: (row.supervisor_llm_api_key as string) || "",
+    supervisor_llm_base_url: (row.supervisor_llm_base_url as string) || "",
+    supervisor_llm_model: (row.supervisor_llm_model as string) || "",
+    supervisor_observers: row.supervisor_observers ? parseSupervisorObservers(parseJsonField(row.supervisor_observers)) : DEFAULT_SUPERVISOR_OBSERVERS,
     default_post_stage_review_enabled: row.default_post_stage_review_enabled !== 0,
     default_answer_time_limit_enabled: row.default_answer_time_limit_enabled !== 0,
     default_answer_time_limit_seconds: (row.default_answer_time_limit_seconds as number) || 120,
     pi_code_max_tool_calls: clampToolCalls(row.pi_code_max_tool_calls, 20),
     pi_book_max_tool_calls: clampToolCalls(row.pi_book_max_tool_calls, 16),
     pi_chat_max_tool_calls: clampToolCalls(row.pi_chat_max_tool_calls, 8),
+    chat_compress_auto_enabled: row.chat_compress_auto_enabled === 1,
+    chat_compress_after_rounds: clampCompressRounds(row.chat_compress_after_rounds, 12),
+    pi_compaction_enabled: row.pi_compaction_enabled === 1,
+    pi_model_profiles: parsePiProfiles(parseJsonField(row.pi_model_profiles)),
   };
 }
 
@@ -238,6 +268,8 @@ const CONFIG_BOOL_KEYS = new Set([
   "validator_enabled",
   "default_post_stage_review_enabled",
   "default_answer_time_limit_enabled",
+  "chat_compress_auto_enabled",
+  "pi_compaction_enabled",
 ]);
 
 const CONFIG_TOOL_CALL_KEYS: Record<string, number> = {
@@ -252,7 +284,13 @@ export function updateConfig(config: Partial<SystemConfig>) {
   const values: unknown[] = [];
 
   for (const [key, value] of Object.entries(config)) {
-    if (CONFIG_BOOL_KEYS.has(key)) {
+    if (key === "supervisor_observers") {
+      fields.push(`${key} = ?`);
+      values.push(JSON.stringify(parseSupervisorObservers(value)));
+    } else if (key === "pi_model_profiles") {
+      fields.push(`${key} = ?`);
+      values.push(JSON.stringify(parsePiProfiles(value)));
+    } else if (CONFIG_BOOL_KEYS.has(key)) {
       fields.push(`${key} = ?`);
       values.push(value ? 1 : 0);
     } else if (key === "quality_sites") {
@@ -261,6 +299,9 @@ export function updateConfig(config: Partial<SystemConfig>) {
     } else if (key in CONFIG_TOOL_CALL_KEYS) {
       fields.push(`${key} = ?`);
       values.push(clampToolCalls(value, CONFIG_TOOL_CALL_KEYS[key]));
+    } else if (key === "chat_compress_after_rounds") {
+      fields.push(`${key} = ?`);
+      values.push(clampCompressRounds(value));
     } else {
       fields.push(`${key} = ?`);
       values.push(value);
@@ -284,6 +325,7 @@ export function createPlan(plan: {
   source_path?: string;
   source_file_tree?: string;
   source_files?: string[];
+  tool_names?: string[];
   learning_mode?: LearningMode;
   career_identity?: CareerIdentity;
 }): string {
@@ -295,8 +337,8 @@ export function createPlan(plan: {
       id, title, goal_description, duration_weeks, daily_hours, skill_level, status,
       user_motivation, user_background, expected_outcome,
       source_type, source_path, source_file_tree, source_files,
-      learning_mode, career_identity
-    ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      tool_names, learning_mode, career_identity
+    ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id, plan.title, plan.goal_description, plan.duration_weeks, plan.daily_hours, plan.skill_level,
     plan.user_motivation || "", plan.user_background || "", plan.expected_outcome || "",
@@ -304,6 +346,7 @@ export function createPlan(plan: {
     plan.source_path || "",
     plan.source_file_tree || "",
     JSON.stringify(plan.source_files || []),
+    plan.tool_names ? JSON.stringify(plan.tool_names) : null,
     plan.learning_mode || defaultMode,
     plan.career_identity || ""
   );
@@ -318,6 +361,7 @@ function mapPlanRow(row: Record<string, unknown>): LearningPlan {
     adaptive_enabled: row.adaptive_enabled !== 0,
     analytics_enabled: row.analytics_enabled !== 0,
     source_type: sourceType,
+    tool_names: row.tool_names == null ? undefined : parseJsonField(row.tool_names) as string[],
     source_path: (row.source_path as string) || "",
     source_file_tree: (row.source_file_tree as string) || "",
     source_files: parseJsonField(row.source_files) as string[],
@@ -329,7 +373,12 @@ function mapPlanRow(row: Record<string, unknown>): LearningPlan {
     post_stage_review_enabled: row.post_stage_review_enabled !== 0,
     answer_time_limit_enabled: row.answer_time_limit_enabled !== 0,
     answer_time_limit_seconds: (row.answer_time_limit_seconds as number) || 120,
+    supervisor_enabled: row.supervisor_enabled === 1 || row.supervisor_enabled === true,
   };
+}
+
+export function parseSupervisorEnabled(value: unknown): boolean {
+  return value === true || value === 1 || value === "true" || value === "1";
 }
 
 export function getPlan(id: string): LearningPlan | null {
@@ -405,7 +454,8 @@ export function updatePlan(id: string, updates: Partial<LearningPlan>) {
       continue;
     }
     if (key === "review_enabled" || key === "adaptive_enabled" || key === "analytics_enabled"
-      || key === "post_stage_review_enabled" || key === "answer_time_limit_enabled") {
+      || key === "post_stage_review_enabled" || key === "answer_time_limit_enabled"
+      || key === "supervisor_enabled") {
       fields.push(`${key} = ?`);
       values.push(value ? 1 : 0);
       continue;
@@ -782,26 +832,124 @@ export function getCachedSearch(query: string): SearchCacheEntry | null {
 }
 
 export interface ChatMessage {
+  supervisor_log?: ToolEvent[];
   id: string;
   stage_id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system" | "supervisor";
   content: string;
   created_at: string;
+  archived: boolean;
+  compressed: boolean;
+  covers_message_ids: string[];
+}
+
+function mapChatMessage(row: Record<string, unknown>): ChatMessage {
+  const role = row.role === "assistant" || row.role === "system" || row.role === "supervisor"
+    ? row.role
+    : "user";
+  return {
+    id: String(row.id),
+    stage_id: String(row.stage_id),
+    role,
+    content: String(row.content ?? ""),
+    created_at: String(row.created_at ?? ""),
+    archived: row.archived === 1 || row.archived === true,
+    compressed: row.compressed === 1 || row.compressed === true,
+    ...(role === "supervisor" && row.supervisor_log ? { supervisor_log: parseJsonField(row.supervisor_log) as ToolEvent[] } : {}),
+    covers_message_ids: parseJsonField(row.covers_message_ids) as string[],
+  };
 }
 
 export function getChatHistory(stageId: string): ChatMessage[] {
   const db = getDb();
-  return db.prepare(
-    "SELECT * FROM teaching_chat WHERE stage_id = ? ORDER BY created_at ASC"
-  ).all(stageId) as unknown as ChatMessage[];
+  const rows = db.prepare(
+    `SELECT * FROM teaching_chat
+     WHERE stage_id = ? AND archived = 0
+     ORDER BY created_at ASC, compressed DESC, rowid ASC`
+  ).all(stageId) as Record<string, unknown>[];
+  return rows.map(mapChatMessage);
 }
 
-export function addChatMessage(stageId: string, role: "user" | "assistant", content: string): string {
+export function getChatMessagesByIds(stageId: string, ids: string[]): ChatMessage[] {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))].slice(0, 200);
+  if (unique.length === 0) return [];
+  const db = getDb();
+  const placeholders = unique.map(() => "?").join(", ");
+  const rows = db.prepare(
+    `SELECT * FROM teaching_chat
+     WHERE stage_id = ? AND id IN (${placeholders})
+     ORDER BY created_at ASC, rowid ASC`
+  ).all(stageId, ...unique) as Record<string, unknown>[];
+  return rows.map(mapChatMessage);
+}
+
+/** Walk nested summaries so the UI can show the original lines, not the intermediate digest. */
+export function expandCoveredMessages(stageId: string, ids: string[]): ChatMessage[] {
+  const seen = new Set<string>();
+  function walk(messageIds: string[], depth: number): ChatMessage[] {
+    if (depth > 8) return [];
+    const rows = getChatMessagesByIds(stageId, messageIds);
+    const flat: ChatMessage[] = [];
+    for (const row of rows) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      if (row.compressed && row.covers_message_ids.length > 0) {
+        flat.push(...walk(row.covers_message_ids, depth + 1));
+      } else {
+        flat.push(row);
+      }
+    }
+    return flat;
+  }
+  return walk(ids, 0);
+}
+
+export function applyChatCompression(params: {
+  stageId: string;
+  messages: ChatMessage[];
+  summary: string;
+}): string {
+  const ids = params.messages.map((message) => message.id);
+  if (ids.length < 2) {
+    throw new Error("至少需要 2 条消息才能压缩");
+  }
+  const db = getDb();
+  const summaryId = uuidv4();
+  const createdAt = params.messages[0].created_at;
+  const placeholders = ids.map(() => "?").join(", ");
+  const write = db.transaction(() => {
+    const rows = db.prepare(
+      `SELECT id, archived FROM teaching_chat
+       WHERE stage_id = ? AND id IN (${placeholders})`
+    ).all(params.stageId, ...ids) as { id: string; archived: number }[];
+    if (rows.length !== ids.length || rows.some((row) => row.archived === 1)) {
+      throw new Error("对话已变化，请重新选择后再压缩");
+    }
+    db.prepare(
+      `INSERT INTO teaching_chat
+        (id, stage_id, role, content, created_at, archived, compressed, covers_message_ids)
+       VALUES (?, ?, 'system', ?, ?, 0, 1, ?)`
+    ).run(summaryId, params.stageId, params.summary, createdAt, JSON.stringify(ids));
+    db.prepare(
+      `UPDATE teaching_chat SET archived = 1
+       WHERE stage_id = ? AND id IN (${placeholders})`
+    ).run(params.stageId, ...ids);
+  });
+  write();
+  return summaryId;
+}
+
+export function addChatMessage(
+  stageId: string,
+  role: "user" | "assistant" | "supervisor",
+  content: string,
+  log?: ToolEvent[],
+): string {
   const db = getDb();
   const id = uuidv4();
   db.prepare(
-    "INSERT INTO teaching_chat (id, stage_id, role, content) VALUES (?, ?, ?, ?)"
-  ).run(id, stageId, role, content);
+    "INSERT INTO teaching_chat (id, stage_id, role, content, supervisor_log) VALUES (?, ?, ?, ?, ?)"
+  ).run(id, stageId, role, content, role === "supervisor" && log ? JSON.stringify(log) : null);
   return id;
 }
 

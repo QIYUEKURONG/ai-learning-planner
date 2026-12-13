@@ -85,3 +85,18 @@ export function getValidatorModel() {
   if (!connection) return null;
   return createModelFromConnection(connection);
 }
+
+/** Supervisor model. Blank fields fall back to the main tutor model. */
+export function getSupervisorConnection(): LlmConnection {
+  const config = getConfig();
+  const provider = config.supervisor_llm_provider || config.llm_provider;
+  const apiKey = config.supervisor_llm_api_key || config.llm_api_key;
+  return {
+    llm_provider: provider,
+    llm_api_key: apiKey,
+    llm_base_url:
+      config.supervisor_llm_base_url
+      || (provider === config.llm_provider ? config.llm_base_url : ""),
+    llm_model: config.supervisor_llm_model || config.llm_model,
+  };
+}

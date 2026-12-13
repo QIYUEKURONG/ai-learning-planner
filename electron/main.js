@@ -3,6 +3,7 @@ const { fork, execSync } = require("child_process");
 const path = require("path");
 const http = require("http");
 const fs = require("fs");
+const { createLauncher } = require("./local-rag.cjs");
 
 const PORT = 3456;
 const IS_DEV = process.env.ELECTRON_DEV === "1";
@@ -68,6 +69,22 @@ function killPortProcess() {
   }
 }
 
+const launchRag = createLauncher(log);
+
+async function ensureLocalRag() {
+  if (process.platform !== "darwin") return;
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/api/rag-settings`, {
+      redirect: "error", signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const { config } = await response.json();
+    await launchRag(config);
+  } catch (error) {
+    log("[RAG] 读取服务配置失败：" + error.message);
+  }
+}
+
 function startStandaloneServer() {
   const serverEntry = getServerEntry();
   const serverCwd = getServerCwd();
@@ -90,6 +107,10 @@ function startStandaloneServer() {
       NODE_PATH: path.join(serverCwd, "node_modules"),
     },
     stdio: ["pipe", "pipe", "pipe", "ipc"],
+  });
+
+  serverProcess.on("message", message => {
+    if (message?.type === "planner:rag-saved") void ensureLocalRag();
   });
 
   serverProcess.stdout?.on("data", (data) => {
@@ -221,6 +242,7 @@ app.whenReady().then(async () => {
       await waitForServer();
     }
     loadAppUrl();
+    void ensureLocalRag();
   } catch (err) {
     log(`Failed to start: ${err.message}`);
     dialog.showErrorBox(

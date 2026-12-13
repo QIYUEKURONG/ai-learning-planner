@@ -1,3 +1,4 @@
+import { selection } from "@/lib/tools/registry";
 import { NextResponse } from "next/server";
 import { generatePlanFromBook, extractConcepts, generateStageProject } from "@/lib/ai";
 import { generateBookPlanByReading, StageGuideError } from "@/lib/source-agent";
@@ -5,7 +6,7 @@ import { streamNdjson } from "@/lib/agent-stream";
 import { removeSourceDir, saveBookText } from "@/lib/local-source";
 import { parseLearningMode, parseCareerIdentity } from "@/lib/learning-types";
 import { parseChallengeSettings } from "@/lib/challenge";
-import { createPlan, createStage, updatePlan, getConfig, createConcept, createRelation, createStageProject, getStagesByPlan } from "@/db/queries";
+import { createPlan, createStage, updatePlan, getConfig, createConcept, createRelation, createStageProject, getStagesByPlan, parseSupervisorEnabled } from "@/db/queries";
 import { PDFParse } from "pdf-parse";
 import { formatLlmError } from "@/lib/llm-error";
 
@@ -31,7 +32,14 @@ export async function POST(request: Request) {
       answer_time_limit_enabled: formData.get("answer_time_limit_enabled"),
       answer_time_limit_seconds: formData.get("answer_time_limit_seconds"),
     });
+    const supervisorEnabled = parseSupervisorEnabled(formData.get("supervisor_enabled"));
 
+    let tool_names: string[];
+    try {
+      tool_names = selection(formData.has("tool_names") ? JSON.parse(String(formData.get("tool_names"))) : undefined, true);
+    } catch {
+      return NextResponse.json({error:"所选工具不适用于当前规划或超过 32 个"}, {status:400});
+    }
     const resolvedMode = parseLearningMode(learning_mode, "business");
     const resolvedCareer = parseCareerIdentity(career_identity);
 
@@ -109,6 +117,7 @@ export async function POST(request: Request) {
 
     const focusText = focus.trim().slice(0, 2000);
     const planId = createPlan({
+      tool_names,
       title: generated.plan_title,
       goal_description: focusText
         ? `阅读学习《${bookTitle}》。学员提示：${focusText}`
@@ -132,6 +141,7 @@ export async function POST(request: Request) {
       total_stages: generated.stages.length,
       started_at: new Date().toISOString(),
       ...challenge,
+      supervisor_enabled: supervisorEnabled,
     } as unknown as import("@/db/queries").LearningPlan);
 
     for (let i = 0; i < generated.stages.length; i++) {

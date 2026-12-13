@@ -3,6 +3,12 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   serverExternalPackages: [
+    "@ast-grep/napi",
+    "@ast-grep/lang-c",
+    "@ast-grep/lang-java",
+    "@ast-grep/lang-python",
+    "@ast-grep/lang-go",
+    "gpt-tokenizer",
     "better-sqlite3",
     "pdf-parse",
     "pdfjs-dist",

@@ -358,6 +358,17 @@ function runMigrations(db: Database.Database) {
   `);
 
   // --- Schema v3: learning mode, outlines, progress, interview sessions ---
+  safeAddColumn(db, "learning_plan", "tool_names", "TEXT");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS custom_tool (
+      name TEXT PRIMARY KEY, label TEXT NOT NULL, topic TEXT NOT NULL, scope TEXT NOT NULL, timeout_s INTEGER, attempts INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS tool_execution_log (
+      id INTEGER PRIMARY KEY, run_id TEXT, call_id TEXT, plan_id TEXT, agent TEXT,
+      name TEXT, version TEXT, risk TEXT, arguments_json TEXT, status TEXT,
+      attempts INTEGER, duration_ms INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
   safeAddColumn(db, "learning_plan", "learning_mode", "TEXT DEFAULT 'business'");
   safeAddColumn(db, "learning_plan", "career_identity", "TEXT DEFAULT ''");
   safeAddColumn(db, "learning_plan", "architecture_snapshot", "TEXT DEFAULT ''");
@@ -439,6 +450,11 @@ function runMigrations(db: Database.Database) {
   safeAddColumn(db, "system_config", "validator_llm_api_key", "TEXT DEFAULT ''");
   safeAddColumn(db, "system_config", "validator_llm_base_url", "TEXT DEFAULT ''");
   safeAddColumn(db, "system_config", "validator_llm_model", "TEXT DEFAULT ''");
+  safeAddColumn(db, "system_config", "supervisor_llm_provider", "TEXT DEFAULT ''");
+  safeAddColumn(db, "system_config", "supervisor_llm_api_key", "TEXT DEFAULT ''");
+  safeAddColumn(db, "system_config", "supervisor_llm_base_url", "TEXT DEFAULT ''");
+  safeAddColumn(db, "system_config", "supervisor_llm_model", "TEXT DEFAULT ''");
+  safeAddColumn(db, "system_config", "supervisor_observers", "TEXT");
   safeAddColumn(db, "system_config", "default_post_stage_review_enabled", "INTEGER DEFAULT 1");
   safeAddColumn(db, "system_config", "default_answer_time_limit_enabled", "INTEGER DEFAULT 1");
   safeAddColumn(db, "system_config", "default_answer_time_limit_seconds", "INTEGER DEFAULT 120");
@@ -449,6 +465,7 @@ function runMigrations(db: Database.Database) {
   safeAddColumn(db, "learning_plan", "post_stage_review_enabled", "INTEGER DEFAULT 1");
   safeAddColumn(db, "learning_plan", "answer_time_limit_enabled", "INTEGER DEFAULT 1");
   safeAddColumn(db, "learning_plan", "answer_time_limit_seconds", "INTEGER DEFAULT 120");
+  safeAddColumn(db, "learning_plan", "supervisor_enabled", "INTEGER DEFAULT 0");
 
   safeAddColumn(db, "stage", "post_review_status", "TEXT DEFAULT 'none'");
 
@@ -462,6 +479,27 @@ function runMigrations(db: Database.Database) {
   safeAddColumn(db, "assessment", "elapsed_seconds", "REAL");
 
   safeAddColumn(db, "interview_session", "fail_on_timeout", "INTEGER DEFAULT 0");
+
+  safeAddColumn(db, "teaching_chat", "supervisor_log", "TEXT");
+  safeAddColumn(db, "teaching_chat", "archived", "INTEGER NOT NULL DEFAULT 0");
+  safeAddColumn(db, "teaching_chat", "compressed", "INTEGER NOT NULL DEFAULT 0");
+  safeAddColumn(db, "teaching_chat", "covers_message_ids", "TEXT NOT NULL DEFAULT '[]'");
+  safeAddColumn(db, "system_config", "chat_compress_auto_enabled", "INTEGER NOT NULL DEFAULT 0");
+  safeAddColumn(db, "system_config", "chat_compress_after_rounds", "INTEGER NOT NULL DEFAULT 12");
+  safeAddColumn(db, "system_config", "pi_compaction_enabled", "INTEGER NOT NULL DEFAULT 0");
+  safeAddColumn(db, "system_config", "pi_model_profiles", "TEXT NOT NULL DEFAULT '[]'");
+  db.exec(`CREATE TABLE IF NOT EXISTS pi_usage (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    usage_json TEXT NOT NULL,
+    price_json TEXT,
+    estimated_usd REAL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
 
   migrateSchemaV3Backfill(db);
   migrateSchemaV4Defaults(db);

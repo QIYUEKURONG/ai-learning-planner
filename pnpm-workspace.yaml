@@ -1,6 +1,10 @@
 packages:
   - '.'
 allowBuilds:
+  '@ast-grep/lang-c': false
+  '@ast-grep/lang-go': false
+  '@ast-grep/lang-java': false
+  '@ast-grep/lang-python': false
   '@google/genai': false
   better-sqlite3: true
   electron-winstaller: true

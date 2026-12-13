@@ -1,5 +1,7 @@
+import type { ToolEvent, ToolListener } from "@/lib/tools/executor";
+import { defaultTools, fileTools } from "@/lib/tool-defaults";
 import { readableSourceRoot } from "@/lib/local-source";
-import { agentLoopBudget, completeVisibleReply, runLocalAgent } from "@/lib/pi-agent";
+import { agentLoopBudget, runLocalAgent } from "@/lib/pi-agent";
 import {
   getChatHistory,
   addChatMessage,
@@ -10,10 +12,13 @@ import {
   type LearningPlan,
   type Stage,
 } from "@/db/queries";
+import { maybeAutoCompressTeachingChat, toTeachModelMessages } from "@/lib/chat-compress";
+import { knowledgeContext } from "@/lib/rag/store";
 import { composeTeachingSystemPrompt } from "@/lib/prompt-composer";
 import { selectGroundedSources } from "@/lib/source-selector";
 import type { GroundedSourceBundle, LearningMode, StageOutline } from "@/lib/learning-types";
 import { stageOutlineSchema } from "@/lib/learning-types";
+import { reviewTutorReply } from "@/lib/supervisor";
 
 export class TeachChatValidationError extends Error {
   status: number;
@@ -75,18 +80,29 @@ export async function handleTeachChatPost(params: {
   stage: Stage;
   plan: LearningPlan | null;
   message: string;
-  mode?: "agent" | "chat";
   onTrace?: (text: string) => void;
-}): Promise<{ role: "assistant"; content: string; sources?: GroundedSourceBundle }> {
+  onSupervisorTool?: ToolListener;
+  onTutorReply?: (text: string) => void;
+  signal?: AbortSignal;
+}): Promise<{
+  role: "assistant";
+  content: string;
+  compressed?: boolean;
+  sources?: GroundedSourceBundle;
+  supervisor?: string;
+  supervisorLog?: ToolEvent[];
+}> {
   validateTeachChatRequest({ stage: params.stage, message: params.message });
 
   const learningMode = (params.plan?.learning_mode || "business") as LearningMode;
   const outline = parseStoredOutline(params.stage);
-  const sourceBundle = buildSourceBundle({
+  const selected = params.plan?.tool_names ?? defaultTools(!!params.plan?.source_path);
+  const sourceRoot = selected.some(name => fileTools.includes(name)) ? readableSourceRoot(params.plan) : null;
+  const sourceBundle = sourceRoot && selected.includes("read_file") ? buildSourceBundle({
     plan: params.plan,
     stage: params.stage,
     outline,
-  });
+  }) : null;
 
   const systemPrompt = composeTeachingSystemPrompt({
     plan: params.plan,
@@ -94,18 +110,24 @@ export async function handleTeachChatPost(params: {
     learningMode,
     outline,
     sourceBundle,
-  });
+  }) + await knowledgeContext(params.message + " " + params.stage.title, params.stage.plan_id, "teach", undefined, selected.includes("search_knowledge"));
 
-  // Persist user message only after validation passed
+  let compressed = false;
+  try {
+    compressed = await maybeAutoCompressTeachingChat(params.stageId);
+    if (compressed) params.onTrace?.("较早的对话已压成一条摘要");
+  } catch (compressError) {
+    console.error("Teach chat auto compress failed:", compressError);
+    params.onTrace?.("自动压缩没有完成，本次仍使用未压缩的记录");
+  }
+
+  // Persist user message only after validation passed. It stays outside this compression.
   addChatMessage(params.stageId, "user", params.message);
 
   const history = getChatHistory(params.stageId);
-  const chatMessages = history.map((m) => ({
-    role: m.role as "user" | "assistant",
-    content: m.content,
-  }));
+  const chatMessages = toTeachModelMessages(history);
 
-  const sourceRoot = readableSourceRoot(params.plan);
+  if (!sourceRoot && selected.some(name => fileTools.includes(name))) params.onTrace?.("材料目录不可用，文件工具已跳过");
   const materialNote = params.plan?.source_type === "book"
     ? "\n本地书籍全文在 book.txt。讲解前用工具分段阅读，不要只凭书名发挥。"
     : params.plan?.source_type === "code"
@@ -114,42 +136,50 @@ export async function handleTeachChatPost(params: {
   const priorMessages = chatMessages.slice(0, -1);
   const latestMessage = chatMessages[chatMessages.length - 1]?.content || params.message;
 
-  let text: string;
-  const useAgent = params.mode === "agent" && !!sourceRoot;
-  if (useAgent && sourceRoot) {
-    try {
-      const result = await runLocalAgent({
-        root: sourceRoot,
-        systemPrompt: systemPrompt + materialNote,
-        prompt: latestMessage,
-        history: priorMessages,
-        ...agentLoopBudget("chat"),
-        onTrace: params.onTrace,
-      });
-      text = result.text;
-    } catch (agentError) {
-      console.error("Teach chat agent loop failed, falling back:", agentError);
-      params.onTrace?.("未走完 agent loop，已改用一次性回复");
-      text = await completeVisibleReply({
-        systemPrompt,
-        messages: chatMessages,
-      });
-    }
-  } else {
-    if (params.mode === "agent" && !sourceRoot) {
-      params.onTrace?.("当前计划没有可读取的本地代码或书籍，已改用一次性回复");
-    }
-    text = await completeVisibleReply({
-      systemPrompt,
-      messages: chatMessages,
-    });
-  }
+  const { text } = await runLocalAgent({
+    root: sourceRoot || undefined,
+    planId: params.stage.plan_id,
+    selected,
+    signal: params.signal,
+    systemPrompt: systemPrompt + (sourceRoot && selected.includes("read_file") ? materialNote : ""),
+    prompt: latestMessage,
+    history: priorMessages,
+    ...agentLoopBudget("chat"),
+    onTrace: params.onTrace,
+  });
 
   if (!text.trim()) {
     throw new Error("模型没有返回可显示的回复");
   }
 
   addChatMessage(params.stageId, "assistant", text);
+  params.onTutorReply?.(text);
+
+  let supervisor: string | undefined;
+  const supervisorLog: ToolEvent[] = [];
+  if (params.plan?.supervisor_enabled) {
+    params.onTrace?.("监督官正在检查这次回复");
+    const comment = await reviewTutorReply({
+      onTool: event => {
+        supervisorLog.push(event);
+        params.onSupervisorTool?.(event);
+      },
+      stageId: params.stageId,
+      stage: params.stage,
+      selected,
+      sourceRoot: sourceRoot || undefined,
+      history: priorMessages,
+      onTrace: params.onTrace,
+      signal: params.signal,
+      studentMessage: params.message,
+      tutorReply: text,
+    });
+    if (comment) {
+      addChatMessage(params.stageId, "supervisor", comment, supervisorLog);
+      supervisor = comment;
+      params.onTrace?.("监督官已写完这次检查");
+    }
+  }
 
   if (!params.stage.learning_started_at) {
     updateStage(params.stage.id, { learning_started_at: new Date().toISOString() });
@@ -158,7 +188,10 @@ export async function handleTeachChatPost(params: {
   return {
     role: "assistant",
     content: text,
+    compressed,
     sources: sourceBundle ?? undefined,
+    supervisor,
+    supervisorLog: supervisor ? supervisorLog : undefined,
   };
 }
 

@@ -3,6 +3,7 @@ import { formatLlmError } from "@/lib/llm-error";
 export async function readNdjsonResponse(
   response: Response,
   onTrace: (text: string) => void,
+  onIntermediate?: (event: Record<string, unknown>) => void,
 ): Promise<Record<string, unknown>> {
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("ndjson")) {
@@ -35,6 +36,8 @@ export async function readNdjsonResponse(
         onTrace(event.text);
       } else if (event.type === "error") {
         throw new Error(event.error || "生成失败");
+      } else if (event.type === "tutor" || event.type === "rag-step" || event.type === "supervisor-tool") {
+        onIntermediate?.(event as Record<string, unknown>);
       } else if (event.type === "done") {
         donePayload = event as Record<string, unknown>;
       }
@@ -51,19 +54,21 @@ export function streamNdjson(
   run: (send: (event: Record<string, unknown>) => void) => Promise<void>,
 ): Response {
   const encoder = new TextEncoder();
+  let connected = true;
   const stream = new ReadableStream({
     async start(controller) {
       const send = (event: Record<string, unknown>) => {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        if (connected) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
         await run(send);
       } catch (error) {
         send({ type: "error", error: formatLlmError(error) });
       } finally {
-        controller.close();
+        if (connected) controller.close();
       }
     },
+    cancel() { connected = false; },
   });
 
   return new Response(stream, {

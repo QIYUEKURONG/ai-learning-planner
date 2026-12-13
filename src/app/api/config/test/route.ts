@@ -81,6 +81,29 @@ export async function POST() {
     results.tavily = { ok: false, message: "未配置 Tavily API Key（可选）" };
   }
 
+  if (config.supervisor_llm_api_key) {
+    try {
+      const provider = config.supervisor_llm_provider || config.llm_provider;
+      const baseUrl = config.supervisor_llm_base_url || PROVIDER_BASE_URLS[provider] || PROVIDER_BASE_URLS.openai;
+      const testUrl = buildLlmTestUrl(provider, baseUrl);
+      const headers: Record<string, string> = provider === "anthropic"
+        ? { "x-api-key": config.supervisor_llm_api_key, "anthropic-version": "2023-06-01" }
+        : { Authorization: `Bearer ${config.supervisor_llm_api_key}` };
+      const response = await fetch(testUrl, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(10000),
+      });
+      results.supervisor = response.ok || response.status === 405
+        ? { ok: true, message: `${provider} 监督官连接成功` }
+        : { ok: false, message: `HTTP ${response.status}: ${response.statusText}` };
+    } catch (e) {
+      results.supervisor = { ok: false, message: `连接失败: ${(e as Error).message}` };
+    }
+  } else {
+    results.supervisor = { ok: true, message: "未单独配置，检查时复用主模型" };
+  }
+
   if (config.proxy_enabled && config.proxy_host) {
     try {
       const proxyUrl = `${config.proxy_type}://${config.proxy_host}:${config.proxy_port}`;

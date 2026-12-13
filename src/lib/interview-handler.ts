@@ -1,3 +1,4 @@
+import { knowledgeContext } from "@/lib/rag/store";
 import { generateText } from "ai";
 import { getModel } from "@/lib/llm";
 import {
@@ -146,7 +147,10 @@ export async function runInterviewExchange(
     };
   });
 
-  const text = await runInterviewLlm(systemPrompt, chatMessages);
+  const context = session.plan_id
+    ? await knowledgeContext(userMessage, session.plan_id, "interview", session.stage_id || undefined)
+    : "";
+  const text = await runInterviewLlm(systemPrompt + context, chatMessages);
 
   const assistantNow = Date.now();
   const nextDeadline = computeAnswerDeadline(

@@ -11,6 +11,11 @@ import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { useKeywordHighlight } from "@/components/teach-chat";
+import { RagSettings } from "@/components/rag-settings";
+import { PiSettings } from "@/components/pi-settings";
+import { SupervisorSettings } from "@/components/supervisor-settings";
+import { DEFAULT_SUPERVISOR_OBSERVERS, type SupervisorObserver } from "@/lib/supervisor-settings";
+import type { PiModelProfile } from "@/lib/pi-settings";
 
 interface Config {
   llm_provider: string;
@@ -28,12 +33,21 @@ interface Config {
   validator_llm_api_key: string;
   validator_llm_base_url: string;
   validator_llm_model: string;
+  supervisor_llm_provider: string;
+  supervisor_llm_api_key: string;
+  supervisor_llm_base_url: string;
+  supervisor_llm_model: string;
+  supervisor_observers: SupervisorObserver[];
   default_post_stage_review_enabled: boolean;
   default_answer_time_limit_enabled: boolean;
   default_answer_time_limit_seconds: number;
   pi_code_max_tool_calls: number;
   pi_book_max_tool_calls: number;
   pi_chat_max_tool_calls: number;
+  chat_compress_auto_enabled: boolean;
+  chat_compress_after_rounds: number;
+  pi_compaction_enabled: boolean;
+  pi_model_profiles: PiModelProfile[];
 }
 
 export default function SettingsPage() {
@@ -54,16 +68,32 @@ export default function SettingsPage() {
     validator_llm_api_key: "",
     validator_llm_base_url: "",
     validator_llm_model: "gpt-4o-mini",
+    supervisor_llm_provider: "",
+    supervisor_llm_api_key: "",
+    supervisor_llm_base_url: "",
+    supervisor_llm_model: "",
+    supervisor_observers: DEFAULT_SUPERVISOR_OBSERVERS,
     default_post_stage_review_enabled: true,
     default_answer_time_limit_enabled: true,
     default_answer_time_limit_seconds: 120,
     pi_code_max_tool_calls: 20,
     pi_book_max_tool_calls: 16,
     pi_chat_max_tool_calls: 8,
+    chat_compress_auto_enabled: false,
+    chat_compress_after_rounds: 12,
+    pi_compaction_enabled: false,
+    pi_model_profiles: [],
   });
+  const [billingTarget, setBillingTarget] = useState("tutor");
+  const billingObserver = config.supervisor_observers?.find((o) => o.id === billingTarget);
+  const billingIsTutor = billingTarget === "tutor";
+  const billingProvider = billingIsTutor ? config.llm_provider : (config.supervisor_llm_provider || config.llm_provider);
+  const billingBaseUrl = billingIsTutor ? config.llm_base_url : (config.supervisor_llm_base_url || (billingProvider === config.llm_provider ? config.llm_base_url : ""));
+  const billingModel = billingIsTutor ? config.llm_model : (billingObserver?.model || config.supervisor_llm_model || config.llm_model);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [tavilyKeyInput, setTavilyKeyInput] = useState("");
   const [validatorKeyInput, setValidatorKeyInput] = useState("");
+  const [supervisorKeyInput, setSupervisorKeyInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }> | null>(null);
@@ -93,12 +123,20 @@ export default function SettingsPage() {
         validator_llm_provider: config.validator_llm_provider,
         validator_llm_base_url: config.validator_llm_base_url,
         validator_llm_model: config.validator_llm_model,
+        supervisor_llm_provider: config.supervisor_llm_provider,
+        supervisor_llm_base_url: config.supervisor_llm_base_url,
+        supervisor_llm_model: config.supervisor_llm_model,
+        supervisor_observers: config.supervisor_observers,
         default_post_stage_review_enabled: config.default_post_stage_review_enabled,
         default_answer_time_limit_enabled: config.default_answer_time_limit_enabled,
         default_answer_time_limit_seconds: config.default_answer_time_limit_seconds,
         pi_code_max_tool_calls: config.pi_code_max_tool_calls,
         pi_book_max_tool_calls: config.pi_book_max_tool_calls,
         pi_chat_max_tool_calls: config.pi_chat_max_tool_calls,
+        chat_compress_auto_enabled: config.chat_compress_auto_enabled,
+        chat_compress_after_rounds: config.chat_compress_after_rounds,
+        pi_compaction_enabled: config.pi_compaction_enabled,
+        pi_model_profiles: config.pi_model_profiles,
       };
       if (apiKeyInput) {
         payload.llm_api_key = apiKeyInput;
@@ -109,19 +147,27 @@ export default function SettingsPage() {
       if (validatorKeyInput) {
         payload.validator_llm_api_key = validatorKeyInput;
       }
-      await fetch("/api/config", {
+      if (supervisorKeyInput) {
+        payload.supervisor_llm_api_key = supervisorKeyInput;
+      }
+      const saved = await fetch("/api/config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (!saved.ok) {
+        const error = await saved.json();
+        throw new Error(error.error || "保存失败");
+      }
       toast.success("设置已保存");
       setApiKeyInput("");
       setTavilyKeyInput("");
       setValidatorKeyInput("");
+      setSupervisorKeyInput("");
       const res = await fetch("/api/config");
       setConfig(await res.json());
-    } catch {
-      toast.error("保存失败");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "保存失败");
     } finally {
       setSaving(false);
     }
@@ -175,11 +221,13 @@ export default function SettingsPage() {
             ← 返回
           </Button>
           <h1 className="text-lg font-semibold">⚙️ 系统设置</h1>
+          <a className="ml-auto text-sm underline" href="#rag">知识库设置</a>
         </div>
       </header>
 
       <main className="flex-1 px-6 py-8">
         <div className="max-w-2xl mx-auto space-y-6">
+          <RagSettings />
           <Card>
             <CardHeader>
               <CardTitle>教学界面</CardTitle>
@@ -404,6 +452,68 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
 
+          <div className="space-y-2">
+            <Label>选择要配置窗口和单价的模型</Label>
+            <Select value={billingTarget} onValueChange={(value) => { if (value) setBillingTarget(value); }}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="tutor">导师模型</SelectItem>
+                <SelectItem value="supervisor">主监督官模型</SelectItem>
+                {config.supervisor_observers.map((observer) => <SelectItem key={observer.id} value={observer.id}>{observer.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <PiSettings
+            enabled={config.pi_compaction_enabled}
+            profiles={config.pi_model_profiles}
+            provider={billingProvider}
+            model={billingModel}
+            baseUrl={billingBaseUrl}
+            onChange={(patch) => setConfig((previous) => ({ ...previous, ...patch }))}
+          />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>教学对话压缩</CardTitle>
+              <CardDescription>
+                打开后，某个阶段的未归档对话达到设定轮数，下一次发言前会把更早的内容收成一条摘要，并保留最近 4 轮原文。一轮是你的一条发言加上导师的回复。也可以在对话里手动选择一段，先看摘要再确认。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <Label>自动压缩</Label>
+                  <p className="text-xs text-muted-foreground">默认关闭。关闭时只保留手动压缩。</p>
+                </div>
+                <Button
+                  variant={config.chat_compress_auto_enabled ? "default" : "outline"}
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setConfig({
+                    ...config,
+                    chat_compress_auto_enabled: !config.chat_compress_auto_enabled,
+                  })}
+                >
+                  {config.chat_compress_auto_enabled ? "已开启" : "已关闭"}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <Label>超过多少轮后压缩</Label>
+                <Input
+                  type="number"
+                  min={5}
+                  max={40}
+                  className="h-9 w-28"
+                  value={config.chat_compress_after_rounds ?? 12}
+                  onChange={(e) => setConfig({
+                    ...config,
+                    chat_compress_after_rounds: Math.min(40, Math.max(5, Number(e.target.value) || 12)),
+                  })}
+                />
+              </div>
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle>交叉验证模型</CardTitle>
@@ -492,6 +602,85 @@ export default function SettingsPage() {
                   </div>
                 </>
               )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>监督官模型</CardTitle>
+              <CardDescription>
+                学习计划里打开监督官后，由这里的主监督官汇总各观察 Agent 的本地报告。留空则复用导师模型；子 Agent 可单独选择同一供应商的模型。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label>监督官供应商</Label>
+                <Select
+                  value={config.supervisor_llm_provider || config.llm_provider}
+                  onValueChange={(v) => {
+                    if (v) {
+                      setConfig({
+                        ...config,
+                        supervisor_llm_provider: v,
+                        supervisor_llm_model: modelOptions[v]?.[0]?.value || "",
+                        supervisor_llm_base_url: "",
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="openai">OpenAI</SelectItem>
+                    <SelectItem value="anthropic">Anthropic</SelectItem>
+                    <SelectItem value="deepseek">DeepSeek</SelectItem>
+                    <SelectItem value="kimi">Kimi (Moonshot)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>监督官 API Key（可选，留空则复用主模型 Key）</Label>
+                <Input
+                  type="password"
+                  placeholder={config.supervisor_llm_api_key || "输入监督官 API Key..."}
+                  value={supervisorKeyInput}
+                  onChange={(e) => setSupervisorKeyInput(e.target.value)}
+                />
+                {config.supervisor_llm_api_key && (
+                  <p className="text-xs text-muted-foreground">
+                    当前已配置: {config.supervisor_llm_api_key}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label>监督官模型</Label>
+                <Select
+                  value={config.supervisor_llm_model || config.llm_model || (modelOptions[config.supervisor_llm_provider || config.llm_provider]?.[0]?.value || "")}
+                  onValueChange={(v) => { if (v) setConfig({ ...config, supervisor_llm_model: v }); }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(modelOptions[config.supervisor_llm_provider || config.llm_provider] || []).map((m) => (
+                      <SelectItem key={m.value} value={m.value}>
+                        {m.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>监督官 Base URL（可选）</Label>
+                <Input
+                  placeholder="留空则按供应商默认地址，或在同一供应商时复用主模型地址"
+                  value={config.supervisor_llm_base_url}
+                  onChange={(e) => setConfig({ ...config, supervisor_llm_base_url: e.target.value })}
+                />
+              </div>
+              <SupervisorSettings observers={config.supervisor_observers}
+                onChange={(value) => setConfig({ ...config, supervisor_observers: value })} />
             </CardContent>
           </Card>
 
@@ -617,7 +806,7 @@ export default function SettingsPage() {
               {testResults && (
                 <div className="space-y-2">
                   {Object.entries(testResults).map(([key, result]) => {
-                    const displayNames: Record<string, string> = { llm: "LLM", proxy: "代理", tavily: "Tavily 搜索" };
+                    const displayNames: Record<string, string> = { llm: "LLM", proxy: "代理", tavily: "Tavily 搜索", supervisor: "监督官" };
                     return (
                     <div key={key} className="flex items-center justify-between p-3 rounded-lg border">
                       <span className="text-sm font-medium">{displayNames[key] || key}</span>

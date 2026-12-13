@@ -1,5 +1,8 @@
 "use client";
 
+import { ToolPanel } from "@/components/tool-panel";
+import { defaultTools, fileTools } from "@/lib/tool-defaults";
+
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -88,6 +91,8 @@ export default function NewPlanPage() {
   const [learningMode, setLearningMode] = useState<LearningMode>("business");
   const [careerIdentity, setCareerIdentity] = useState<CareerIdentity>("");
   const [postStageReviewEnabled, setPostStageReviewEnabled] = useState(true);
+  const [indexMaterials, setIndexMaterials] = useState(false);
+  const [supervisorEnabled, setSupervisorEnabled] = useState(false);
   const [answerTimeLimitEnabled, setAnswerTimeLimitEnabled] = useState(true);
   const [answerTimeLimitSeconds, setAnswerTimeLimitSeconds] = useState(120);
   const [sourcePrompt, setSourcePrompt] = useState("");
@@ -103,6 +108,9 @@ export default function NewPlanPage() {
   const [uploadDragging, setUploadDragging] = useState(false);
 
   const [projectPath, setProjectPath] = useState("");
+  const local = !!(projectPath.trim() || uploadedFile);
+  const [chosen,setChosen] = useState<string[]>();
+  const tools = (chosen ?? defaultTools(local)).filter(name => local || !fileTools.includes(name));
   const [projectValidated, setProjectValidated] = useState(false);
   const [projectValidating, setProjectValidating] = useState(false);
   const [projectMeta, setProjectMeta] = useState<{
@@ -185,6 +193,7 @@ export default function NewPlanPage() {
             duration_weeks: weeks,
             daily_hours: hours[0],
             skill_level: level,
+            tool_names: tools,
             learning_mode: learningMode,
             career_identity: careerIdentity,
             motivation: dialogueAnswers.motivation,
@@ -192,6 +201,7 @@ export default function NewPlanPage() {
             expected_outcome: dialogueAnswers.outcome,
             focus: sourcePrompt.trim(),
             post_stage_review_enabled: postStageReviewEnabled,
+            supervisor_enabled: supervisorEnabled,
             answer_time_limit_enabled: answerTimeLimitEnabled,
             answer_time_limit_seconds: answerTimeLimitSeconds,
           }),
@@ -199,6 +209,7 @@ export default function NewPlanPage() {
       } else if (uploadedFile) {
         const formData = new FormData();
         formData.append("file", uploadedFile);
+        formData.append("tool_names", JSON.stringify(tools));
         formData.append("duration_weeks", String(weeks));
         formData.append("daily_hours", String(hours[0]));
         formData.append("skill_level", level);
@@ -209,6 +220,7 @@ export default function NewPlanPage() {
         formData.append("expected_outcome", dialogueAnswers.outcome || "");
         formData.append("focus", sourcePrompt.trim());
         formData.append("post_stage_review_enabled", String(postStageReviewEnabled));
+        formData.append("supervisor_enabled", String(supervisorEnabled));
         formData.append("answer_time_limit_enabled", String(answerTimeLimitEnabled));
         formData.append("answer_time_limit_seconds", String(answerTimeLimitSeconds));
 
@@ -227,12 +239,14 @@ export default function NewPlanPage() {
             duration_weeks: weeks,
             daily_hours: hours[0],
             skill_level: level,
+            tool_names: tools,
             learning_mode: learningMode,
             career_identity: careerIdentity,
             motivation: dialogueAnswers.motivation,
             background: dialogueAnswers.background,
             expected_outcome: dialogueAnswers.outcome,
             post_stage_review_enabled: postStageReviewEnabled,
+            supervisor_enabled: supervisorEnabled,
             answer_time_limit_enabled: answerTimeLimitEnabled,
             answer_time_limit_seconds: answerTimeLimitSeconds,
           }),
@@ -254,6 +268,13 @@ export default function NewPlanPage() {
       const data = await readNdjsonResponse(res, (text) => {
         setAgentTraces((prev) => [...prev, text]);
       });
+      if (indexMaterials && (projectPath.trim() || uploadedFile)) {
+        const indexed = await fetch("/api/knowledge", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "configure", plan: data.planId, enabled: true }),
+        }).catch(() => null);
+        if (!indexed?.ok) toast.error("计划已创建，但资料索引未启动，请在计划内重试");
+      }
       setGeneratedPlan({
         planId: String(data.planId),
         plan: data.plan as { plan_title: string; stages: GeneratedStage[] },
@@ -863,6 +884,33 @@ export default function NewPlanPage() {
                       onClick={() => setPostStageReviewEnabled((v) => !v)}
                     >
                       {postStageReviewEnabled ? "已开启" : "已关闭"}
+                    </Button>
+                  </div>
+                </div>
+
+                <ToolPanel local={local} names={tools} change={setChosen}/>
+                {(projectPath.trim() || uploadedFile) && (
+                  <label className="flex gap-3 items-center rounded-xl border p-4 text-sm">
+                    <input type="checkbox" checked={indexMaterials} onChange={event => setIndexMaterials(event.target.checked)} />
+                    启用资料知识库 · 导入后按函数或文本窗口索引。若配置外部向量或精排服务，会发送查询和资料片段。
+                  </label>
+                )}
+                <div className="space-y-3">
+                  <Label className="text-base font-medium flex items-center gap-2">
+                    <span className="text-lg">👁</span> 监督官
+                  </Label>
+                  <div className="flex items-center justify-between gap-3 p-4 rounded-xl border border-border/40">
+                    <p className="text-xs text-muted-foreground leading-relaxed pr-3">
+                      打开后，只检查导师这一次回复。有事实错误、答非所问或会带偏的说法时，监督官会紧跟在回复后面指出。
+                    </p>
+                    <Button
+                      type="button"
+                      variant={supervisorEnabled ? "default" : "outline"}
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => setSupervisorEnabled((v) => !v)}
+                    >
+                      {supervisorEnabled ? "已开启" : "已关闭"}
                     </Button>
                   </div>
                 </div>

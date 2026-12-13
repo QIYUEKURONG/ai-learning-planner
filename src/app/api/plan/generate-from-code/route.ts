@@ -1,3 +1,4 @@
+import { selection } from "@/lib/tools/registry";
 import { NextResponse } from "next/server";
 import { generatePlanFromCode, extractConcepts, generateStageProject } from "@/lib/ai";
 import { generateCodePlanByReading, StageGuideError } from "@/lib/source-agent";
@@ -6,7 +7,7 @@ import { parseLearningMode, parseCareerIdentity } from "@/lib/learning-types";
 import { parseChallengeSettings } from "@/lib/challenge";
 import {
   createPlan, createStage, updatePlan,
-  createConcept, createRelation, createStageProject, getStagesByPlan,
+  createConcept, createRelation, createStageProject, getStagesByPlan, parseSupervisorEnabled,
 } from "@/db/queries";
 import fs from "fs";
 import path from "path";
@@ -38,8 +39,15 @@ export async function POST(request: Request) {
       post_stage_review_enabled,
       answer_time_limit_enabled,
       answer_time_limit_seconds,
+      supervisor_enabled,
     } = body;
 
+    let tool_names: string[];
+    try {
+      tool_names = selection(body.tool_names, true);
+    } catch {
+      return NextResponse.json({error:"所选工具不适用于当前规划或超过 32 个"}, {status:400});
+    }
     const resolvedMode = parseLearningMode(learning_mode, "business_through_tech");
     const resolvedCareer = parseCareerIdentity(career_identity);
 
@@ -135,6 +143,7 @@ export async function POST(request: Request) {
       : `深入学习项目「${projectName}」的代码实现（源码路径: ${resolvedPath}）`;
 
     const planId = createPlan({
+      tool_names,
       title: generated.plan_title,
       goal_description: goalDesc,
       duration_weeks,
@@ -159,6 +168,7 @@ export async function POST(request: Request) {
         answer_time_limit_enabled,
         answer_time_limit_seconds,
       }),
+      supervisor_enabled: parseSupervisorEnabled(supervisor_enabled),
     } as unknown as import("@/db/queries").LearningPlan);
 
     for (let i = 0; i < generated.stages.length; i++) {

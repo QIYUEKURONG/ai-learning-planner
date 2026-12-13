@@ -1,3 +1,4 @@
+import { knowledgeContext } from "@/lib/rag/store";
 import { NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getStage, type ReviewSchedule } from "@/db/queries";
@@ -70,7 +71,8 @@ ${schedule.review_kind === "post_stage"
 ]`;
 
     const model = getModel();
-    const { text } = await generateText({ model, prompt });
+    const context = await knowledgeContext(stage.title + " " + stage.key_topics.join(" "), stage.plan_id, "review", stage.id);
+    const { text } = await generateText({ model, prompt: prompt + context });
     const questions = extractJsonArray(text);
 
     return NextResponse.json({ questions });

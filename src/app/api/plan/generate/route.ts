@@ -1,8 +1,9 @@
+import { selection } from "@/lib/tools/registry";
 import { NextResponse } from "next/server";
 import { generatePlan, extractConcepts, generateStageProject } from "@/lib/ai";
 import { parseLearningMode, parseCareerIdentity } from "@/lib/learning-types";
 import { parseChallengeSettings } from "@/lib/challenge";
-import { createPlan, createStage, createResource, updatePlan, getConfig, createConcept, createRelation, createStageProject } from "@/db/queries";
+import { createPlan, createStage, createResource, updatePlan, getConfig, createConcept, createRelation, createStageProject, parseSupervisorEnabled } from "@/db/queries";
 import { searchTavily } from "@/lib/datasource";
 import { formatLlmError } from "@/lib/llm-error";
 
@@ -14,8 +15,15 @@ export async function POST(request: Request) {
       motivation, background, expected_outcome,
       learning_mode, career_identity,
       post_stage_review_enabled, answer_time_limit_enabled, answer_time_limit_seconds,
+      supervisor_enabled,
     } = body;
 
+    let tool_names: string[];
+    try {
+      tool_names = selection(body.tool_names, false);
+    } catch {
+      return NextResponse.json({error:"所选工具不适用于当前规划或超过 32 个"}, {status:400});
+    }
     const resolvedMode = parseLearningMode(learning_mode, "business");
     const resolvedCareer = parseCareerIdentity(career_identity);
 
@@ -33,6 +41,7 @@ export async function POST(request: Request) {
     });
 
     const planId = createPlan({
+      tool_names,
       title: generated.plan_title,
       goal_description: goal,
       duration_weeks,
@@ -53,6 +62,7 @@ export async function POST(request: Request) {
         answer_time_limit_enabled,
         answer_time_limit_seconds,
       }),
+      supervisor_enabled: parseSupervisorEnabled(supervisor_enabled),
     } as unknown as import("@/db/queries").LearningPlan);
 
     const config = getConfig();
